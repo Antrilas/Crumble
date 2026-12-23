@@ -470,6 +470,7 @@ export component Chat inherits Rectangle {
         if root.gifs-open {
             root.gifs-open = false;
             root.close-gifs();
+            if root.rich { root.focus-rich(); }
         }
     }
     function stop-editing() {

@@ -30,6 +30,7 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 - Der Schlüssel für Klipy steht nie im Repository: beim Release im GitHub-Secret `KLIPY_KEY`, lokal in `crumble_klipy.txt` im Projektordner. Ohne ihn fehlt nur der GIF-Knopf. Zum Testen `CRUMBLE_KLIPY=http://127.0.0.1:…/` (nur Debug-Build)
 - Angefangener Text und Anhänge bleiben in ihrem Channel. Bearbeiten und Löschen nur mit Verbindung, Unbestätigtes geht beim nächsten Verbinden noch einmal hinaus
 - Neue Nachrichten im Hintergrund lassen die Taskleiste blinken
+- Symbol neben der Uhr (`tray.rs`): grüne Kopfhörer heißt selbst im Call, grüner Punkt andere im Voice, roter Punkt Ungelesenes. Das X versteckt das Fenster nur, vom Nutzer so gewollt, beendet wird mit Rechtsklick und „Quit“. Ein zweiter Start mit denselben Daten holt das Fenster hervor (`single.rs`)
 
 **Voice**
 - Mehrere Voice-Channels, Beitritt per Klick
@@ -146,6 +147,7 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 - `--server <Host:Port>` füllt bei der Anmeldung die Adresse eines lokalen Servers vor.
 - Fenster fernsteuern: mit `SLINT_EMIT_DEBUG_INFO=1` und `--features slint/mcp --target-dir target/mcp` bauen, mit `SLINT_MCP_PORT` starten, `SLINT_BACKEND=headless-software` läuft unsichtbar.
 - Das formatierte Schreibfeld gibt es nur in einem echten Fenster, mit `headless-software` bleibt das Markdown-Feld. Nie die Zwischenablage des Nutzers zum Testen überschreiben.
+- Tippen in Felder von Slint immer mit echten Tastenmeldungen an das Testfenster prüfen, nie nur über den MCP-Server: Der umgeht die Tastatur von Windows, und das Schreibfeld kann sie festhalten (`yielded` in `editor.rs`). `CRUMBLE_FRONT` lässt ein Testfenster glauben, es sei vorn (nur Debug-Build).
 - Nie Tasten wie Esc systemweit simulieren, sie landen im Fenster des Nutzers. Für die Sprechtaste F13 nehmen, sonst Tasten nur an das Testfenster schicken.
 - Bei jeder Änderung am Protokoll `ALPN` erhöhen, Client und Server gemeinsam aktualisieren: zuerst das Release, und sobald es online ist, sofort den Server. Dazwischen kommen nur schon aktualisierte Apps nicht hinein. Passt die Version nicht, sucht die App alle 5 Minuten selbst nach dem Update.
 

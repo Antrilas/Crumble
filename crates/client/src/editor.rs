@@ -32,7 +32,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateMemStream, SetWindowSub
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BSTR, HSTRING, Interface, PCWSTR, w};
 
-use crate::app::{App, with_app};
+use crate::app::{App, pretends_front, with_app};
 use crate::{Format, MainWindow};
 
 /// Schriftgrößen in Punkt, 0 ist normaler Text. Der Chat zeigt dieselben Größen.
@@ -61,6 +61,8 @@ struct Editor {
     hint: RefCell<HSTRING>,
     pictures: Vec<Vec<u8>>,
     scale: Cell<f32>,
+    /// Ein Feld von Slint hat die Tastatur, bis das Schreibfeld sie ausdrücklich zurückbekommt.
+    yielded: Cell<bool>,
 }
 
 thread_local! {
@@ -135,7 +137,7 @@ pub fn place(area: Option<[i32; 4]>, scale: f32) {
         let was_visible = IsWindowVisible(e.window).as_bool();
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         let _ = SetWindowPos(e.window, Some(HWND_TOP), x, y, width, height, flags);
-        if !was_visible {
+        if !was_visible && !e.yielded.get() {
             e.focus();
         }
     });
@@ -148,6 +150,7 @@ pub fn focus() {
 /// Gibt die Tastatur an die Felder von Slint ab.
 pub fn unfocus() {
     with(|e| unsafe {
+        e.yielded.set(true);
         if GetFocus() == e.window {
             let _ = SetFocus(Some(e.parent));
         }
@@ -264,6 +267,7 @@ impl Editor {
                 hint: RefCell::default(),
                 pictures: pictures().unwrap_or_default(),
                 scale: Cell::new(1.0),
+                yielded: Cell::new(false),
             };
             editor.set_defaults();
             editor.loading.set(false);
@@ -303,8 +307,10 @@ impl Editor {
     }
 
     fn focus(&self) {
+        self.yielded.set(false);
         unsafe {
-            if IsWindowVisible(self.window).as_bool() && GetForegroundWindow() == self.parent {
+            let front = GetForegroundWindow() == self.parent || pretends_front();
+            if IsWindowVisible(self.window).as_bool() && front {
                 let _ = SetFocus(Some(self.window));
             }
         }
@@ -810,8 +816,23 @@ unsafe extern "system" fn on_parent_message(
     }
     let result = unsafe { DefSubclassProc(window, message, w, l) };
     // Kommt das Fenster nach vorn, schreibt man gleich weiter.
+    // Außer in ein Feld von Slint, das die Tastatur gerade hat.
     if message == WM_SETFOCUS {
-        later(|_| focus());
+        later(|_| {
+            with(|e| {
+                if !e.yielded.get() {
+                    e.focus();
+                }
+            });
+        });
+    }
+    // Ein Klick neben das Schreibfeld nimmt ihm die Tastatur nicht von selbst ab.
+    if message == WM_LBUTTONDOWN {
+        with(|e| {
+            if e.yielded.get() && unsafe { GetFocus() } == e.window {
+                let _ = unsafe { SetFocus(Some(e.parent)) };
+            }
+        });
     }
     result
 }

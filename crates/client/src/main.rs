@@ -10,7 +10,9 @@ mod media;
 mod pictures;
 mod preferences;
 mod profile;
+mod single;
 mod statistics;
+mod tray;
 
 use audio::device::Error;
 use claudecord_client::{AudioOptions, files, log, update};
@@ -42,9 +44,12 @@ fn main() -> Result<(), Error> {
         }
     };
     let _ = std::fs::create_dir_all(&data);
+    let Some(single) = single::Single::start(&data)? else {
+        return Ok(());
+    };
     log::start(&data);
     log::write(&format!("Crumble {} started", update::VERSION));
-    let result = app::run(data, audio, server);
+    let result = app::run(data, audio, server, single);
     match &result {
         Ok(()) => log::write("Closed"),
         Err(e) => log::write(&format!("Stopped: {e}")),

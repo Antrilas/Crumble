@@ -1,0 +1,16 @@
+// Das Symbol neben der Uhr. Das Bild zeichnet `tray.rs`.
+export component Tray inherits SystemTrayIcon {
+    in property <image> picture;
+    in property <string> tip;
+    callback open();
+    callback quit();
+    icon: root.picture;
+    tooltip: root.tip;
+    title: "Crumble";
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Open Crumble"; activated => { root.open(); } }
+        MenuSeparator {}
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
+    }
+}

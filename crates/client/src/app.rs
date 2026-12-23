@@ -30,7 +30,7 @@ use protocol::{
 use slint::{ComponentHandle, Image, Model, ModelRc, StyledText, Timer, TimerMode, VecModel};
 use windows::Win32::UI::WindowsAndMessaging::{
     FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow,
-    GetWindowThreadProcessId,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible,
 };
 
 use crate::clipboard;
@@ -39,6 +39,8 @@ use crate::gifs::Gifs;
 use crate::media::Media;
 use crate::preferences::Preferences;
 use crate::profile::Profile;
+use crate::single::Single;
+use crate::tray::{self, TrayIcon};
 use crate::{ChatKind, ChatRow, MainWindow, SideKind, SideRow, Smiley, dialogs};
 
 /// So oft werden Sprechanzeige und Fensterfokus geprüft, solange es nötig ist.
@@ -80,6 +82,7 @@ pub struct App {
     ticks: u32,
     pub history: History,
     pub profile: Profile,
+    tray: Option<TrayIcon>,
     /// Schon gezeichnete Kekse.
     pub cookies: RefCell<HashMap<Look, Image>>,
 }
@@ -115,7 +118,12 @@ impl<T> SendInThread<T> {
     }
 }
 
-pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Result<(), Error> {
+pub fn run(
+    data: PathBuf,
+    mut audio: AudioOptions,
+    server: Option<String>,
+    single: Single,
+) -> Result<(), Error> {
     let settings = Settings::load(&data);
     (audio.input, audio.output) = (settings.input.clone(), settings.output.clone());
     let ui = MainWindow::new()?;
@@ -294,6 +302,7 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
         ticks: 0,
         history: History::default(),
         profile,
+        tray: TrayIcon::new(&ui),
         cookies: RefCell::default(),
     };
     app.connect();
@@ -316,6 +325,8 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
             session.close();
         }
         if app.restart {
+            // Sonst hielte sich die neue Version für den zweiten Start.
+            drop(single);
             let args = std::env::args_os().skip(1);
             Command::new(std::env::current_exe()?).args(args).spawn()?;
         }
@@ -627,6 +638,9 @@ impl App {
             .iter()
             .find(|c| Some(c.info.id) == state.voice());
         ui.set_voice_channel(voice.map_or("", |c| &c.info.name).into());
+        if let Some(tray) = &mut self.tray {
+            tray.show(tray::look(&self.state));
+        }
         self.show_side();
         self.show_preview();
 
@@ -978,14 +992,24 @@ pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
     }
 }
 
+/// Testfenster sollen dem Nutzer nicht den Fokus wegnehmen.
+pub fn pretends_front() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("CRUMBLE_FRONT").is_some()
+}
+
 pub fn is_in_foreground() -> bool {
-    // Testfenster sollen dem Nutzer nicht den Fokus wegnehmen.
-    if cfg!(debug_assertions) && std::env::var_os("CRUMBLE_FRONT").is_some() {
+    if pretends_front() {
         return true;
     }
+    let window = editor::window();
     let mut process = 0;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
-    process == std::process::id()
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process));
+        // Das Menü des Symbols neben der Uhr gehört auch zur App, das Fenster ist dabei oft zu.
+        process == std::process::id()
+            && IsWindowVisible(window).as_bool()
+            && !IsIconic(window).as_bool()
+    }
 }
 
 /// Lässt die Taskleiste kurz blinken. Danach bleibt der Knopf markiert, bis das Fenster vorn ist.
