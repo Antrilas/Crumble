@@ -143,8 +143,9 @@ impl Access {
         Ok(account)
     }
 
-    /// Legt ein Konto an, das noch freigeschaltet werden muss. Nur wer schon vor den Konten
-    /// zugelassen war, bekommt mit seinem Gerät sofort eines. Dann ist die Antwort `true`.
+    /// Legt ein Konto an, das noch freigeschaltet werden muss. Sofort frei ist es nur für die
+    /// allererste Person, sonst könnte auf einem neuen Server niemand freischalten, und für
+    /// Geräte, die schon vor den Konten zugelassen waren. Dann ist die Antwort `true`.
     pub fn register(&self, device: Fingerprint, name: &str, password: &str) -> Result<bool, Error> {
         let name = check_user_name(name)?;
         check_new_password(password)?;
@@ -156,10 +157,12 @@ impl Access {
         let own = self.device_path(device);
         let devices = self.devices()?;
         let mut known = devices.iter().filter(|(_, n)| same(n, name)).peekable();
-        let admitted = known.peek().is_some();
-        if admitted && !known.any(|(path, _)| *path == own) {
+        let is_known = known.peek().is_some();
+        if is_known && !known.any(|(path, _)| *path == own) {
             return Err(taken());
         }
+        let is_first = devices.is_empty() && self.accounts()?.is_empty();
+        let admitted = is_known || is_first;
         if !admitted && self.waiting()?.len() >= MAX_PENDING {
             return Err("Too many accounts are waiting for activation right now".into());
         }
@@ -167,7 +170,7 @@ impl Access {
         let created = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut account = Account {
             // Am Namen hängen auch die alten Nachrichten, darum genau so geschrieben wie bisher.
-            name: match devices.iter().find(|(path, _)| admitted && *path == own) {
+            name: match devices.iter().find(|(path, _)| is_known && *path == own) {
                 Some((_, name)) => name.clone(),
                 None => name.to_owned(),
             },

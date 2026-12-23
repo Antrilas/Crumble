@@ -43,6 +43,9 @@ fn refusal(result: Result<Client, Error>) -> (u64, String) {
 #[tokio::test]
 async fn new_accounts_must_be_admitted_first() {
     let server = TestServer::start();
+    // Auf einem leeren Server ist das erste Konto sofort frei, es schaltet die anderen frei.
+    let first = server.hello(server.address, device().0, login("Chef", PASSWORD, true));
+    assert_eq!(first.await.unwrap().name, "Chef");
     let (anna, _) = device();
     let hello = |login| server.hello(server.address, copy(&anna), login);
 
@@ -154,6 +157,7 @@ fn names_are_unique_and_passwords_not_stored() {
     let dir = TempDir::new();
     let access = Access::open(&dir.0).unwrap();
     let ((_, a), (_, b)) = (device(), device());
+    assert!(access.register(b, "Chef", PASSWORD).unwrap());
     assert!(!access.register(a, "Änne", PASSWORD).unwrap());
     assert!(access.register(b, "änne ", PASSWORD).is_err());
     for name in ["", "  ", "a\nb", "Än\u{200b}ne", "<b>", &"x".repeat(33)] {

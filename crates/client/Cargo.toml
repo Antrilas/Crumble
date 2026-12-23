@@ -34,3 +34,4 @@ windows = { workspace = true, features = ["Win32_Networking_WinHttp", "Win32_UI_
 
 [build-dependencies]
 slint-build = "1.19.1"
+winresource = { version = "0.1.34", default-features = false }

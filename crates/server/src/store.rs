@@ -38,7 +38,7 @@ CREATE TABLE reads (
     up_to   INTEGER NOT NULL,
     PRIMARY KEY (person, channel)
 ) STRICT, WITHOUT ROWID;
-INSERT INTO channels (kind, name) VALUES (0, 'general'), (1, 'Lounge');
+INSERT INTO channels (kind, name) VALUES (0, 'general'), (1, 'The Well'), (1, 'The Spring'), (1, 'The Source');
 PRAGMA user_version = 1;
 ";
 

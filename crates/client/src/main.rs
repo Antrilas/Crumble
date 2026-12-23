@@ -7,12 +7,12 @@ mod profile;
 mod statistics;
 
 use audio::device::Error;
-use claudecord_client::{AudioOptions, default_data};
+use claudecord_client::{AudioOptions, files};
 
 slint::include_modules!();
 
 fn main() -> Result<(), Error> {
-    let mut data = default_data()?;
+    let mut data = None;
     let mut audio = AudioOptions::default();
     let mut server = None;
     let mut args = std::env::args().skip(1);
@@ -20,11 +20,20 @@ fn main() -> Result<(), Error> {
         match arg.as_str() {
             // Alles zum Testen: mehrere Clients auf einem Rechner, ohne sich zu hören, an
             // einem anderen Server.
-            "--daten" => data = args.next().ok_or("Folder missing")?.into(),
+            "--daten" => data = Some(args.next().ok_or("Folder missing")?.into()),
             "--stumm" => audio.silent = true,
             "--server" => server = args.next(),
             _ => return Err(format!("Unknown option {arg}").into()),
         }
     }
+    let data = match data {
+        Some(data) => data,
+        None => {
+            let folder = files::default_folder()?;
+            // Klappt es nicht, meldet man sich neu an. Daran soll kein Start scheitern.
+            let _ = files::move_from_appdata(&folder);
+            folder
+        }
+    };
     app::run(data, audio, server)
 }

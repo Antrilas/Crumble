@@ -1,6 +1,6 @@
 # Crumble: Voice- und Text-Chat für Windows
 
-Die App heißt Crumble, die Gruppe CMFC ("Cookie Monster Fan Club"). Intern bleibt überall `claudecord`: Projektordner, Datenordner in `%APPDATA%`, Dienst und Befehl auf dem VPS.
+Die App heißt Crumble, die Gruppe CMFC ("Cookie Monster Fan Club"). Intern bleibt überall `claudecord`: Projektordner, Dienst und Befehl auf dem VPS.
 
 Private App für einen kleinen Freundeskreis: Textchat mit Bildern und Voice-Calls, aufgeteilt in Channels.
 Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass Voice funktioniert. Noch offen: Gespräch mit den Freunden, echter 30-Minuten-Lauf, Hörvergleich mit Discord. Etappe 2 steht: Fenster (`crumble.exe`), Registrierung mit Freischaltung, Channels, Textchat mit Verlauf, Bearbeiten, Löschen und Ungelesen, dazu Voice-Beitritt, Stummschalten und Sprechanzeige. Server und Statusseite laufen auf dem VPS. Etappe 3 ist gebaut: Spracherkennung mit Vorlauf, Sprechtaste, Rauschfilter, Pegelanpassung, Geräteauswahl, Lautstärke pro Person, Mikrofonlautstärke, Empfindlichkeit mit Live-Pegel, Mikrofontest, Statistik-Seite mit Durchschnitt der letzten Minute. Noch offen: Hörtest mit echten Stimmen.
@@ -13,6 +13,7 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 - Vorgabe des Nutzers: sehr effizienter Code.
 - Größte Sorge des Nutzers: schlechte Voice-Qualität. Sie hat Vorrang vor allen anderen Funktionen.
 - So wenig wie möglich testen, dem Nutzer dauert es sonst zu lange: kompilieren und ein kurzer Blick auf das Geänderte genügen.
+- Nicht nach jeder Änderung ausliefern: Änderungen lokal sammeln. Hochladen, Release und Server-Update erst, wenn der Nutzer es sagt, und nicht jedes Mal danach fragen.
 - Mit dem Nutzer Deutsch sprechen. Alle Texte der App, der Servermeldungen und der Statusseite sind englisch, Kommentare und Verwaltungsbefehle deutsch.
 
 ## Funktionen
@@ -93,11 +94,12 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 
 ## Zugang und Sicherheit
 
-- Registrieren in der App nur mit Benutzername und Passwort, keine E-Mail, keine Einladungen. Neue Konten sind gesperrt, bis sie auf der Statusseite freigeschaltet werden. Freischalten darf jeder mit freigeschaltetem Konto.
+- Registrieren in der App nur mit Benutzername und Passwort, keine E-Mail, keine Einladungen. Neue Konten sind gesperrt, bis sie auf der Statusseite freigeschaltet werden. Freischalten darf jeder mit freigeschaltetem Konto. Das erste Konto auf einem leeren Server ist sofort frei.
 - Nach der Anmeldung genügt der Geräteschlüssel, das Passwort wird auf dem PC nicht gespeichert. Auf dem Server liegt nur ein Argon2id-Hash.
 - Verwaltung am Server: `liste`, `freischalten <Name>`, `sperren <Name>`, `entfernen <Name>`. Die Statusseite kann neue Konten freischalten und alle Nutzer löschen. Wer online ist, wird dabei getrennt, die Nachrichten bleiben.
 - Geräte aus der Zeit der Einladungen bleiben ohne Konto zugelassen. Registriert sich so jemand unter seinem Namen am selben Gerät, ist das Konto sofort frei.
-- Den Server gibt man beim Anmelden an, ohne Port (Standard 47800). In der EXE steht keine Adresse. Den Schlüssel des Servers merkt sich die App beim ersten Verbinden (`server.txt`, nach dem Abmelden `last-server.txt`) und verweigert danach jeden anderen.
+- Den Server gibt man beim Anmelden an, ohne Port (Standard 47800). In der EXE steht keine Adresse. Den Schlüssel des Servers merkt sich die App beim ersten Verbinden (`crumble_server.txt`, nach dem Abmelden `crumble_last_server.txt`) und verweigert danach jeden anderen.
+- Alles, was die App speichert, liegt neben der EXE in Dateien, die mit `crumble_` anfangen (`files.rs`). Bis 0.2.0 lag es in `%APPDATA%\claudecord`, der erste Start holt es dort ab. Testläufe darum immer mit `--daten`, sonst ziehen die echten Daten des Nutzers um.
 - Passwort ändern auf der Profilseite. Danach sind alle anderen Geräte und Browser der Person abgemeldet.
 - Transport verschlüsselt, keine Ende-zu-Ende-Verschlüsselung.
 - Der Server prüft Bildformat, Dateigröße und Pixelmaße und entfernt Metadaten.

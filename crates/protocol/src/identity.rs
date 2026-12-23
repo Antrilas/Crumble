@@ -17,8 +17,13 @@ pub fn generate() -> Result<Identity, Error> {
     Ok((new.cert.der().clone(), key.into()))
 }
 
+/// Für den Server. Der Client legt die Dateien unter eigenen Namen ab.
 pub fn load_or_create(dir: &Path) -> Result<Identity, Error> {
-    let (cert_path, key_path) = (dir.join("zertifikat.der"), dir.join("schluessel.der"));
+    load_or_create_as(dir, "zertifikat.der", "schluessel.der")
+}
+
+pub fn load_or_create_as(dir: &Path, cert: &str, key: &str) -> Result<Identity, Error> {
+    let (cert_path, key_path) = (dir.join(cert), dir.join(key));
     match (fs::read(&cert_path), fs::read(&key_path)) {
         (Ok(cert), Ok(key)) => Ok((cert.into(), PrivatePkcs8KeyDer::from(key).into())),
         // Nur neu erzeugen, wenn wirklich beides fehlt. Sonst würde ein Lesefehler die

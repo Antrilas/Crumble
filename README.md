@@ -9,13 +9,13 @@ Voice and text chat for a small group of friends. Windows client, Linux server, 
 
 ## Install
 
-Download `crumble.exe` from the [latest release](https://github.com/Antrilas/Crumble/releases/latest) and start it. There is no installer. Windows may warn about an unknown publisher because the file is not signed. Later versions install themselves.
+Download `crumble.exe` from the [latest release](https://github.com/Antrilas/Crumble/releases/latest) and start it. There is no installer. Put it in a folder of its own: your settings and your sign-in are stored next to it in files starting with `crumble_`. Never share those files, they contain the key of your device. Windows may warn about an unknown publisher because the file is not signed. Later versions install themselves.
 
 You need the address of a server and an account that someone there has activated.
 
 ## Server
 
-`deploy/bauen.ps1` builds the server for Linux, `deploy/install.sh` installs it as a systemd service. It uses UDP port 47800 for the app and TCP port 8080 for the status page.
+`deploy/bauen.ps1` builds the server for Linux, `deploy/install.sh` installs it as a systemd service. It uses UDP port 47800 for the app and TCP port 8080 for the status page. The first account on a new server is activated automatically, so register yours right after the installation. Everyone after that is activated on the status page.
 
 ---
 

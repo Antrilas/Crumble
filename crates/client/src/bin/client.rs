@@ -10,7 +10,7 @@ use audio::mic::{Activation, MicSettings, Noise};
 use claudecord_client::engine::{Meter, describe};
 use claudecord_client::link::{Server, SignedIn, sign_in};
 use claudecord_client::session::{Event, Options, Session};
-use claudecord_client::{AudioOptions, BadNetwork, default_data, loopback};
+use claudecord_client::{AudioOptions, BadNetwork, files, loopback};
 use protocol::{Channel, ChannelKind, Login, ServerMessage};
 
 const HELP: &str = "\
@@ -38,7 +38,7 @@ Das Passwort wird bei registrieren und anmelden von der Eingabe gelesen.
   --server <Host>              Standard ist der zuletzt benutzte. Auch Host:Port/Schlüssel
 
 Für registrieren, anmelden und anruf:
-  --daten <Ordner>             Ablage für den Geräteschlüssel, Standard %APPDATA%\\claudecord";
+  --daten <Ordner>             Ablage für den Geräteschlüssel, Standard ist der Ordner der EXE";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -83,7 +83,7 @@ fn echo(args: impl Iterator<Item = String>) -> Result<(), Error> {
 
 fn anmelden(mut args: impl Iterator<Item = String>, register: bool) -> Result<(), Error> {
     let name = args.next().ok_or("Der Name fehlt")?;
-    let (mut data, mut server) = (default_data()?, None::<Server>);
+    let (mut data, mut server) = (files::default_folder()?, None::<Server>);
     while let Some(arg) = args.next() {
         let value = args.next().ok_or("Wert fehlt")?;
         match arg.as_str() {
@@ -110,7 +110,7 @@ fn anmelden(mut args: impl Iterator<Item = String>, register: bool) -> Result<()
 }
 
 fn anruf(args: impl Iterator<Item = String>) -> Result<(), Error> {
-    let (mut data, mut wanted) = (default_data()?, None);
+    let (mut data, mut wanted) = (files::default_folder()?, None);
     let mut bad_network = BadNetwork::default();
     let (audio, mic, seconds) = parse(args, |arg, value| {
         match arg {

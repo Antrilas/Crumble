@@ -3,6 +3,7 @@
 pub mod call;
 pub mod cookie;
 pub mod engine;
+pub mod files;
 pub mod keys;
 pub mod link;
 pub mod loopback;
@@ -11,10 +12,6 @@ pub mod settings;
 pub mod state;
 pub mod stats;
 pub mod update;
-
-use std::path::PathBuf;
-
-use audio::device::Error;
 
 #[derive(Clone)]
 pub struct AudioOptions {
@@ -56,10 +53,4 @@ impl Random {
         self.0 ^= self.0 << 5;
         self.0 % limit
     }
-}
-
-/// Ablage für Geräteschlüssel und Serveradresse, wenn nichts anderes angegeben ist.
-pub fn default_data() -> Result<PathBuf, Error> {
-    let base = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
-    Ok(PathBuf::from(base).join("claudecord"))
 }

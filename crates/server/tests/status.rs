@@ -16,6 +16,7 @@ const PASSWORD: &str = "geheim geheim";
 async fn sign_in(server: &TestServer) -> String {
     let device = Fingerprint::of(&identity::generate().unwrap().0);
     server.access.register(device, "Chef", PASSWORD).unwrap();
+    server.access.set_active("Chef", false).unwrap();
     let body = format!(r#"{{"name":"chef","password":"{PASSWORD}"}}"#);
     let refused = post(server, "/anmelden", "", &body).await;
     assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
@@ -94,7 +95,7 @@ async fn shows_measurements_but_nothing_private() {
     let a = &status["people"][0];
     assert_eq!(
         (&a["name"], &a["channel"]),
-        (&"Anna".into(), &"Lounge".into())
+        (&"Anna".into(), &"The Well".into())
     );
     assert_eq!(a["glitches"], 4);
     // Wer nicht mehr da ist, taucht nicht auf.

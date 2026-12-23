@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<path d="M32 134 V126 A96 96 0 0 1 224 126 V134" fill="none" stroke="#2F6FE0" stroke-width="17" stroke-linecap="round"/>
+<mask id="m1">
+<rect width="256" height="256" fill="#fff"/>
+<circle cx="186" cy="214" r="24" fill="#000"/>
+<circle cx="160" cy="230" r="18" fill="#000"/>
+</mask>
+<g mask="url(#m1)">
+<circle cx="128" cy="142" r="82" fill="#B97A35"/>
+<circle cx="128" cy="142" r="73.8" fill="#E3A857"/>
+<ellipse cx="107.5" cy="113.3" rx="41.0" ry="31.16" fill="#F0C27C" opacity=".45"/>
+<circle cx="98" cy="112" r="13" fill="#4A2614"/>
+<circle cx="148" cy="104" r="11" fill="#4A2614"/>
+<circle cx="122" cy="150" r="14" fill="#4A2614"/>
+<circle cx="90" cy="176" r="11" fill="#4A2614"/>
+<circle cx="164" cy="150" r="12" fill="#4A2614"/>
+<circle cx="130" cy="194" r="10" fill="#4A2614"/>
+</g>
+<rect x="12" y="120" width="40" height="74" rx="18" fill="#2F6FE0"/>
+<rect x="204" y="120" width="40" height="74" rx="18" fill="#2F6FE0"/>
+</svg>

@@ -198,10 +198,13 @@ fn channels_can_be_managed_while_running() {
     tool.add_channel(ChannelKind::Text, " Spiele ").unwrap();
     assert!(tool.add_channel(ChannelKind::Voice, "Spiele").is_err());
     assert!(tool.add_channel(ChannelKind::Text, "").is_err());
-    tool.rename_channel("Lounge", "Runde").unwrap();
+    tool.rename_channel("The Well", "Runde").unwrap();
     assert!(tool.rename_channel("Runde", "Spiele").is_err());
     assert!(tool.rename_channel("gibt es nicht", "x").is_err());
     let names: Vec<_> = running.channels("").unwrap();
     let names: Vec<_> = names.iter().map(|c| &c.name[..]).collect();
-    assert_eq!(names, ["general", "Runde", "Spiele"]);
+    assert_eq!(
+        names,
+        ["general", "Runde", "The Spring", "The Source", "Spiele"]
+    );
 }

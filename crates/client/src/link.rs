@@ -11,6 +11,8 @@ use protocol::net::{
 use protocol::{ClientMessage, Login, ServerMessage, closed, identity};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 
+use crate::files;
+
 /// Adresse und Schlüssel des Servers, als Text `Host:Port/Schlüssel`. Der Nutzer gibt nur den Host
 /// an. Den Schlüssel merkt sich die App beim ersten Kontakt und besteht danach darauf.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,17 +46,14 @@ impl std::str::FromStr for Server {
 }
 
 impl Server {
-    const FILE: &str = "server.txt";
-    const LAST: &str = "last-server.txt";
-
     /// `None`, wenn dieses Gerät nicht angemeldet ist.
     pub fn load(data: &Path) -> Result<Option<Self>, Error> {
-        Self::read(data, Self::FILE)
+        Self::read(data, files::SERVER)
     }
 
     /// Der zuletzt benutzte Server, auch nach dem Abmelden.
     pub fn last(data: &Path) -> Option<Self> {
-        Self::read(data, Self::LAST).ok().flatten()
+        Self::read(data, files::LAST_SERVER).ok().flatten()
     }
 
     /// Wie der Nutzer die Adresse eingibt, also ohne den üblichen Port.
@@ -85,7 +84,7 @@ impl Server {
     /// Beim nächsten Start ist wieder eine Anmeldung nötig.
     pub fn forget(data: &Path) {
         // Fehlt die Datei, ist das Ziel schon erreicht.
-        let _ = std::fs::rename(data.join(Self::FILE), data.join(Self::LAST));
+        let _ = std::fs::rename(data.join(files::SERVER), data.join(files::LAST_SERVER));
     }
 
     fn save(&self, data: &Path, file: &str) -> Result<(), Error> {
@@ -150,8 +149,8 @@ impl From<ConnectionError> for Failure {
             ),
             e if is_wrong_server(&e) => (
                 "This server has a different key than before, someone may be impersonating it. \
-                 If it was really set up anew, delete last-server.txt and server.txt in \
-                 %APPDATA%\\claudecord and sign in again."
+                 If it was really set up anew, delete crumble_server.txt and \
+                 crumble_last_server.txt next to crumble.exe and sign in again."
                     .into(),
                 Refused,
             ),
@@ -219,7 +218,7 @@ async fn prepare(server: &Server, data: &Path) -> Result<(Endpoint, std::net::So
         false => Ipv6Addr::UNSPECIFIED.into(),
     };
     let mut endpoint = Endpoint::client((local, 0).into())?;
-    let device = identity::load_or_create(data)?;
+    let device = identity::load_or_create_as(data, files::CERTIFICATE, files::KEY)?;
     endpoint.set_default_client_config(client_config(server.fingerprint, device)?);
     Ok((endpoint, address))
 }
@@ -234,7 +233,7 @@ pub fn sign_in(server: Server, data: &Path, login: Login) -> Result<SignedIn, Er
     let link = runtime.block_on(async {
         let (endpoint, connection) = connect(&server, data).await?;
         server.fingerprint = peer_fingerprint(&connection);
-        server.save(data, Server::LAST)?;
+        server.save(data, files::LAST_SERVER)?;
         let link = Link::greet(endpoint, connection, Some(login)).await?;
         link.connection.close(0u32.into(), b"");
         link.endpoint.wait_idle().await;
@@ -242,7 +241,7 @@ pub fn sign_in(server: Server, data: &Path, login: Login) -> Result<SignedIn, Er
     });
     match link {
         Ok(_) => {
-            server.save(data, Server::FILE)?;
+            server.save(data, files::SERVER)?;
             Ok(SignedIn::Yes)
         }
         Err(failure) if failure.kind == FailureKind::Pending => {

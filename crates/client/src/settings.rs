@@ -1,4 +1,4 @@
-//! Einstellungen dieses Geräts, gespeichert als JSON neben dem Geräteschlüssel.
+//! Einstellungen dieses Geräts, gespeichert als JSON.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,7 +8,7 @@ use audio::device::Error;
 use audio::mic::MicSettings;
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "einstellungen.json";
+use crate::files::SETTINGS as FILE;
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,7 +32,7 @@ impl Settings {
     pub fn save(&self, data: &Path) -> Result<(), Error> {
         fs::create_dir_all(data)?;
         // Erst daneben schreiben, damit bei einem Absturz keine halbe Datei bleibt.
-        let new = data.join("einstellungen.neu");
+        let new = data.join("crumble_settings.new");
         fs::write(&new, serde_json::to_vec_pretty(self)?)?;
         Ok(fs::rename(new, data.join(FILE))?)
     }
