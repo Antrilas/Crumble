@@ -3,6 +3,8 @@
 use std::ffi::c_void;
 use std::ptr::null;
 use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 use audio::device::Error;
 use windows::Win32::Networking::WinHttp::*;
@@ -47,8 +49,20 @@ fn session() -> Result<*mut c_void, Error> {
     Ok(*session as *mut c_void)
 }
 
-/// WinHTTP prüft Zertifikate, folgt Weiterleitungen und kennt den Proxy des Systems.
+/// So schnell lädt höchstens, was im Hintergrund geschieht, in Bytes pro Sekunde.
+const GENTLE_RATE: f64 = 2_000_000.0;
+
 pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    load(url, limit, false)
+}
+
+/// Für große Dateien nebenbei: gebremst, damit ein Gespräch nicht darunter leidet.
+pub fn get_gently(url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    load(url, limit, true)
+}
+
+/// WinHTTP prüft Zertifikate, folgt Weiterleitungen und kennt den Proxy des Systems.
+fn load(url: &str, limit: usize, gently: bool) -> Result<Vec<u8>, Error> {
     let (scheme, rest) = url.split_once("://").ok_or("Invalid address")?;
     let (host, path) = rest.split_once('/').ok_or("Invalid address")?;
     let secure = scheme == "https";
@@ -97,6 +111,9 @@ pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, Error> {
             data.extend_from_slice(&buffer[..read as usize]);
             if data.len() > limit {
                 return Err("The download is too large".into());
+            }
+            if gently {
+                thread::sleep(Duration::from_secs_f64(f64::from(read) / GENTLE_RATE));
             }
         }
     }

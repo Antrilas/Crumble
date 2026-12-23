@@ -6,7 +6,7 @@
 
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use audio::device::Error;
@@ -16,7 +16,9 @@ use crate::{log, web};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/Antrilas/Crumble/releases/latest/download/";
-const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Ließ sich eine Version nicht einspielen, versucht es die App erst danach von selbst wieder.
+const RETRY: Duration = Duration::from_secs(6 * 60 * 60);
 /// Schützt vor unsinnigen Antworten.
 const MAX_SIZE: usize = 100 << 20;
 
@@ -40,10 +42,22 @@ pub fn watch(on_update: impl Fn(Update) + Send + 'static) -> Sender<()> {
             return;
         };
         let mut is_asked = false;
+        let mut failed: Option<(String, Instant)> = None;
+        let mut last_error = String::new();
         loop {
             // Rest des vorigen Updates.
             let _ = fs::remove_file(exe.with_extension("old"));
-            match newer() {
+            let found = newer();
+            if found.is_ok() {
+                last_error.clear();
+            }
+            match found {
+                // Sonst lüde sie alle paar Minuten die ganze EXE und meldete sich jedes Mal.
+                Ok(Some((version, _)))
+                    if !is_asked
+                        && failed
+                            .as_ref()
+                            .is_some_and(|(v, when)| *v == version && when.elapsed() < RETRY) => {}
                 Ok(Some((version, hash))) => match install(&exe, &hash) {
                     Ok(()) => {
                         log::write(&format!("Update {version} is ready, restart to use it"));
@@ -51,15 +65,21 @@ pub fn watch(on_update: impl Fn(Update) + Send + 'static) -> Sender<()> {
                     }
                     Err(e) => {
                         log::write(&format!("Update {version} failed: {e}"));
+                        failed = Some((version.clone(), Instant::now()));
                         on_update(Update::Failed(version, e.to_string()));
                     }
                 },
                 Ok(None) if is_asked => on_update(Update::Latest),
                 Ok(None) => {}
                 Err(e) => {
-                    log::write(&format!("Update check failed: {e}"));
+                    let error = e.to_string();
+                    // Ohne Internet stünde sonst alle paar Minuten dasselbe im Protokoll.
+                    if error != last_error {
+                        log::write(&format!("Update check failed: {error}"));
+                        last_error.clone_from(&error);
+                    }
                     if is_asked {
-                        on_update(Update::Unknown(e.to_string()));
+                        on_update(Update::Unknown(error));
                     }
                 }
             }
@@ -102,7 +122,7 @@ fn number(version: &str) -> Option<[u32; 3]> {
 
 fn install(exe: &Path, hash: &str) -> Result<(), Error> {
     log::write("Downloading an update");
-    let data = web::get(&address("crumble.exe"), MAX_SIZE)?;
+    let data = web::get_gently(&address("crumble.exe"), MAX_SIZE)?;
     let actual = digest(&SHA256, &data);
     let actual: String = actual.as_ref().iter().map(|b| format!("{b:02x}")).collect();
     if actual != hash {

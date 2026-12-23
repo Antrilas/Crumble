@@ -149,7 +149,7 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 - Das formatierte Schreibfeld gibt es nur in einem echten Fenster, mit `headless-software` bleibt das Markdown-Feld. Nie die Zwischenablage des Nutzers zum Testen überschreiben.
 - Tippen in Felder von Slint immer mit echten Tastenmeldungen an das Testfenster prüfen, nie nur über den MCP-Server: Der umgeht die Tastatur von Windows, und das Schreibfeld kann sie festhalten (`yielded` in `editor.rs`). `CRUMBLE_FRONT` lässt ein Testfenster glauben, es sei vorn (nur Debug-Build).
 - Nie Tasten wie Esc systemweit simulieren, sie landen im Fenster des Nutzers. Für die Sprechtaste F13 nehmen, sonst Tasten nur an das Testfenster schicken.
-- Bei jeder Änderung am Protokoll `ALPN` erhöhen, Client und Server gemeinsam aktualisieren: zuerst das Release, und sobald es online ist, sofort den Server. Dazwischen kommen nur schon aktualisierte Apps nicht hinein. Passt die Version nicht, sucht die App alle 5 Minuten selbst nach dem Update.
+- Bei jeder Änderung am Protokoll `ALPN` erhöhen, Client und Server gemeinsam aktualisieren: zuerst das Release, und sobald es online ist, sofort den Server. Dazwischen kommen nur schon aktualisierte Apps nicht hinein. Die App sucht beim Start und dann alle 5 Minuten selbst nach Updates und lädt sie mit höchstens 2 MB/s.
 
 ## Risiken
 
