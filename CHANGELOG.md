@@ -1,5 +1,8 @@
 # What's new in Crumble
 
+## 0.7.1
+- A new header with our motto: This is how the cookie crumbles
+
 ## 0.7.0
 - Set your own status under your name: Online, Away, Do not disturb or Invisible
 - Turn off the sound of the app with the new button next to your microphone
