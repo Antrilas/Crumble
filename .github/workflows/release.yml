@@ -1,33 +1,73 @@
 # Baut crumble.exe und veröffentlicht sie, sobald ein Tag wie v0.2.0 hochgeladen wird. Die App holt
-# sich von dort ihre Updates.
+# sich von dort ihre Updates. Tests und EXE entstehen gleichzeitig auf zwei Rechnern, veröffentlicht
+# wird nur, wenn beides klappt. Von Hand gestartet gilt es für einen vorhandenen Tag, etwa nach
+# einem abgebrochenen Lauf.
 name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Vorhandener Tag, zum Beispiel v0.4.0
+        required: true
 permissions:
-  contents: write
+  contents: read
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+defaults:
+  run:
+    shell: bash
 jobs:
-  windows:
+  test:
     runs-on: windows-latest
-    env:
-      AWS_LC_SYS_PREBUILT_NASM: "1"
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked -p client -p audio -p protocol
+
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - name: Tag und Version vergleichen
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          test "v$version" = "$GITHUB_REF_NAME"
+          test "v$version" = "$TAG"
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - run: cargo test --locked -p client -p audio -p protocol
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo build --locked --release -p client --bin crumble
+      - name: Prüfsumme
+        run: |
+          cd target/release
+          echo "$VERSION $(sha256sum crumble.exe | cut -d' ' -f1)" > version.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crumble
+          path: |
+            target/release/crumble.exe
+            target/release/version.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: crumble
       - name: Veröffentlichen
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd target/release
-          echo "$VERSION $(sha256sum crumble.exe | cut -d' ' -f1)" > version.txt
-          gh release create "$GITHUB_REF_NAME" crumble.exe version.txt --repo "$GITHUB_REPOSITORY" --title "Crumble $VERSION" --generate-notes
+          read -r version hash < version.txt
+          echo "$hash  crumble.exe" | sha256sum --check
+          gh release create "$TAG" crumble.exe version.txt --verify-tag --repo "$GITHUB_REPOSITORY" --title "Crumble $version" --generate-notes
