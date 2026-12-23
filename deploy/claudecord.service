@@ -7,12 +7,17 @@ Wants=network-online.target
 User=claudecord
 StateDirectory=claudecord
 StateDirectoryMode=0700
+# Hier darf CLAUDECORD_PROXY stehen, siehe `claudecord hilfe`.
+EnvironmentFile=-/etc/claudecord.env
 ExecStart=/usr/local/lib/claudecord/server start --adresse 0.0.0.0:47800 --status 0.0.0.0:8080 --daten /var/lib/claudecord
 # Der Server verabschiedet sich bei SIGINT sauber von den Clients.
 KillSignal=SIGINT
 TimeoutStopSec=5
 Restart=on-failure
 RestartSec=2
+
+# Lieber startet der Server neu, als dass der ganze Rechner stehen bleibt.
+MemoryMax=1200M
 
 NoNewPrivileges=yes
 ProtectSystem=strict

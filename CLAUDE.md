@@ -3,7 +3,7 @@
 Die App heißt Crumble, die Gruppe CMFC ("Cookie Monster Fan Club"). Intern bleibt überall `claudecord`: Projektordner, Dienst und Befehl auf dem VPS.
 
 Private App für einen kleinen Freundeskreis: Textchat mit Bildern und Voice-Calls, aufgeteilt in Channels.
-Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass Voice funktioniert. Noch offen: Gespräch mit den Freunden, echter 30-Minuten-Lauf, Hörvergleich mit Discord. Etappe 2 steht: Fenster (`crumble.exe`), Registrierung mit Freischaltung, Channels, Textchat mit Verlauf, Bearbeiten, Löschen und Ungelesen, dazu Voice-Beitritt, Stummschalten und Sprechanzeige. Server und Statusseite laufen auf dem VPS. Etappe 3 ist gebaut: Spracherkennung mit Vorlauf, Sprechtaste, Rauschfilter, Pegelanpassung, Geräteauswahl, Lautstärke pro Person, Mikrofonlautstärke, Empfindlichkeit mit Live-Pegel, Mikrofontest, Statistik-Seite mit Durchschnitt der letzten Minute. Noch offen: Hörtest mit echten Stimmen. Etappe 4 ist gebaut: formatierte Nachrichten, Bilder und Dateien.
+Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass Voice funktioniert. Noch offen: Gespräch mit den Freunden, echter 30-Minuten-Lauf, Hörvergleich mit Discord. Etappe 2 steht: Fenster (`crumble.exe`), Registrierung mit Freischaltung, Channels, Textchat mit Verlauf, Bearbeiten, Löschen und Ungelesen, dazu Voice-Beitritt, Stummschalten und Sprechanzeige. Server und Statusseite laufen auf dem VPS. Etappe 3 ist gebaut: Spracherkennung mit Vorlauf, Sprechtaste, Rauschfilter, Pegelanpassung, Geräteauswahl, Lautstärke pro Person, Mikrofonlautstärke, Empfindlichkeit mit Live-Pegel, Mikrofontest, Statistik-Seite mit Durchschnitt der letzten Minute. Noch offen: Hörtest mit echten Stimmen. Etappe 4 ist gebaut: formatierte Nachrichten, Bilder und Dateien, Smilies, Klipy-Suche.
 
 ## Rahmen
 
@@ -24,7 +24,12 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 - Freundesliste: alle freigeschalteten Leute mit Online-Anzeige, Klick öffnet einen Direktchat. Er ist ein Channel der Art `Direct`, den der Server nur den beiden zeigt. Bewusst ohne Freundschaftsanfragen
 - Formatierung: fett, kursiv, durchgestrichen, Überschriften, Listen, Adressen anklickbar. Code vorerst nicht, vom Nutzer so gewollt. Gesendet und gespeichert wird immer Markdown (`markdown.rs`)
 - Schreibfeld zeigt die Formatierung direkt (`editor.rs`: ein Rich Edit von Windows als eigenes Fenster über dem Slint-Feld), umschaltbar auf Markdown. Eingabe sendet, Umschalt+Eingabe neue Zeile
-- Dateien aller Art bis 50 MB, bis zu 10 pro Nachricht: einfügen, ins Fenster ziehen oder auswählen (`media.rs`). PNG, JPEG, WebP und GIF als Vorschau im Chat und in der Vollansicht, GIFs bis 10 MB bewegen sich im Chat, aber nur sichtbar und im Vordergrund
+- 20 eigene Smilies, angebissene Kekse ohne Punkte im Gesicht (vom Nutzer so gewählt), dazu normale Emojis. In Nachrichten als `:happy:` oder Kürzel wie `:)`. Gezeichnet in `ui/smilies.py`, das erzeugt Schrift und Bilder; Neues dort und in `smilies.rs` nur hinten anfügen. Reaktionen unter Nachrichten sind als Nächstes angedacht
+- Dateien aller Art bis 50 MB, bis zu 10 pro Nachricht: einfügen, ins Fenster ziehen oder auswählen (`media.rs`). PNG, JPEG, WebP und GIF als Vorschau im Chat und in der Vollansicht, GIFs bis 10 MB bewegen sich im Chat, aber nur sichtbar und im Vordergrund. Bewegte Bilder über 4 Megapixel sind gewöhnliche Dateien ohne Vorschau: Ausgepackt brauchen sie Hunderte MB
+- GIFs, Sticker und Memes von Klipy (`klipy.rs`, `gifs.rs`, `ui/gifs.slint`), Suche wie in Discord. Vom Nutzer so entschieden: direkt aus der App, Klipy sieht dabei die IP. Klipy verbietet ohne Genehmigung den Weg über unseren Server, Speichern und Umsortieren, verlangt wird der Text „Search KLIPY“. Eine Nutzerkennung senden wir nicht. Die Nachricht ist nur `[KLIPY 498x280 Titel](Adresse)`, geladen wird ausschließlich von `*.klipy.com`
+- Der Schlüssel für Klipy steht nie im Repository: beim Release im GitHub-Secret `KLIPY_KEY`, lokal in `crumble_klipy.txt` im Projektordner. Ohne ihn fehlt nur der GIF-Knopf. Zum Testen `CRUMBLE_KLIPY=http://127.0.0.1:…/` (nur Debug-Build)
+- Angefangener Text und Anhänge bleiben in ihrem Channel. Bearbeiten und Löschen nur mit Verbindung, Unbestätigtes geht beim nächsten Verbinden noch einmal hinaus
+- Neue Nachrichten im Hintergrund lassen die Taskleiste blinken
 
 **Voice**
 - Mehrere Voice-Channels, Beitritt per Klick
@@ -99,19 +104,24 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 
 - Registrieren in der App nur mit Benutzername und Passwort, keine E-Mail, keine Einladungen. Neue Konten sind gesperrt, bis sie auf der Statusseite freigeschaltet werden. Freischalten darf jeder mit freigeschaltetem Konto. Das erste Konto auf einem leeren Server ist sofort frei.
 - Nach der Anmeldung genügt der Geräteschlüssel, das Passwort wird auf dem PC nicht gespeichert. Auf dem Server liegt nur ein Argon2id-Hash.
-- Verwaltung am Server: `liste`, `freischalten <Name>`, `sperren <Name>`, `entfernen <Name>`. Die Statusseite kann neue Konten freischalten und alle Nutzer löschen. Wer online ist, wird dabei getrennt, die Nachrichten bleiben.
+- Verwaltung am Server: `liste`, `freischalten <Name>`, `sperren <Name>`, `entfernen <Name>`, `passwort <Name>` (neues zufälliges Passwort, wenn jemand seines vergessen hat). Die Statusseite kann neue Konten freischalten und alle Nutzer löschen. Wer online ist, wird dabei getrennt, die Nachrichten bleiben. Sie und die Direktchats gehören danach jedem neuen Konto mit dem Namen, die Statusseite warnt davor.
+- Je Adresse höchstens 10 falsche Passwörter in 10 Minuten und 6 Verbindungen ohne Anmeldung. Hinter einem Reverse-Proxy muss dessen Adresse als `CLAUDECORD_PROXY=<IP>` in `/etc/claudecord.env` stehen, sonst zählen alle Besucher der Statusseite als einer.
 - Geräte aus der Zeit der Einladungen bleiben ohne Konto zugelassen. Registriert sich so jemand unter seinem Namen am selben Gerät, ist das Konto sofort frei.
 - Den Server gibt man beim Anmelden an, ohne Port (Standard 47800). In der EXE steht keine Adresse. Den Schlüssel des Servers merkt sich die App beim ersten Verbinden (`crumble_server.txt`, nach dem Abmelden `crumble_last_server.txt`) und verweigert danach jeden anderen.
 - Alles, was die App speichert, liegt neben der EXE in Dateien, die mit `crumble_` anfangen (`files.rs`). Bis 0.2.0 lag es in `%APPDATA%\claudecord`, der erste Start holt es dort ab. Testläufe darum immer mit `--daten`, sonst ziehen die echten Daten des Nutzers um.
+- IP-Adressen der Clients tauchen nirgends auf: nicht in Protokollen, nicht in der App, nicht auf der Statusseite (Vorgabe des Nutzers).
+- Protokoll der App: `crumble_log.txt` (`log.rs`), nie mit Nachrichten, Namen, Schlüsseln oder Adressen. Bleibt auf dem PC, „Show log“ in den Einstellungen zeigt es. Nie aus der Audio-Verarbeitung schreiben.
 - Passwort ändern auf der Profilseite. Danach sind alle anderen Geräte und Browser der Person abgemeldet.
 - Transport verschlüsselt, keine Ende-zu-Ende-Verschlüsselung.
-- Der Server prüft Dateigröße und Bilder, entfernt Angaben zu Kamera und Ort ohne neues Komprimieren (`picture.rs`) und legt Dateien unter `dateien` ab, zusammen höchstens 30 GB. Mit der Nachricht verschwinden sie. Die App öffnet Dateien nie selbst und markiert Gespeichertes als aus dem Internet.
+- Der Server prüft Dateigröße und Bilder, entfernt Angaben zu Kamera und Ort ohne neues Komprimieren (`picture.rs`) und legt Dateien unter `dateien` ab, zusammen höchstens 30 GB. Uploads lehnt er ab, sobald danach weniger als 100 MB auf dem Laufwerk frei wären (`disk.rs`). Die Statusseite zeigt den Platz und warnt unter 500 MB. Mit der Nachricht verschwinden sie. Die App öffnet Dateien nie selbst und markiert Gespeichertes als aus dem Internet.
 - Tägliche Sicherung von Datenbank und Bildern.
 
 ## Server
 
 - Adressen und Zugang stehen in `CLAUDE.local.md`. Die Datei ist von Git ausgeschlossen: Das Projekt soll öffentlich auf GitHub, darum nie Adressen, Namen oder Zugänge in andere Dateien schreiben.
 - Ubuntu, Dienst `claudecord` (UDP 47800), Daten in `/var/lib/claudecord`. Statusseite auf TCP 8080 für alle freigeschalteten Konten, eine Admin-Rolle gibt es nicht (vom Nutzer so entschieden).
+- Aktualisieren mit `deploy/ausliefern.ps1`: bauen, hochladen, `install.sh`. Das sichert vorher Datenbank, Konten und Programm nach `/var/backups/claudecord` (die letzten 5, ohne hochgeladene Dateien). Antwortet die neue Version nicht, läuft von selbst wieder die alte.
+- Rust-Version für alle festgelegt in `rust-toolchain.toml`. Beim Release laufen Client-, Server-Tests und der Bau gleichzeitig. `lto = "fat"` bleibt, vom Nutzer so gewollt.
 - Der UDP-Port muss in der Server-Firewall und in der des Anbieters offen sein.
 
 ## Etappen
@@ -137,7 +147,7 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 - Fenster fernsteuern: mit `SLINT_EMIT_DEBUG_INFO=1` und `--features slint/mcp --target-dir target/mcp` bauen, mit `SLINT_MCP_PORT` starten, `SLINT_BACKEND=headless-software` läuft unsichtbar.
 - Das formatierte Schreibfeld gibt es nur in einem echten Fenster, mit `headless-software` bleibt das Markdown-Feld. Nie die Zwischenablage des Nutzers zum Testen überschreiben.
 - Nie Tasten wie Esc systemweit simulieren, sie landen im Fenster des Nutzers. Für die Sprechtaste F13 nehmen, sonst Tasten nur an das Testfenster schicken.
-- Bei jeder Änderung am Protokoll `ALPN` erhöhen, Client und Server gemeinsam aktualisieren.
+- Bei jeder Änderung am Protokoll `ALPN` erhöhen, Client und Server gemeinsam aktualisieren: zuerst das Release, und sobald es online ist, sofort den Server. Dazwischen kommen nur schon aktualisierte Apps nicht hinein. Passt die Version nicht, sucht die App alle 5 Minuten selbst nach dem Update.
 
 ## Risiken
 

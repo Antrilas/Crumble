@@ -11,6 +11,8 @@ pub const SETTINGS: &str = "crumble_settings.json";
 /// Solange es sie gibt, ist dieses Gerät angemeldet.
 pub const SERVER: &str = "crumble_server.txt";
 pub const LAST_SERVER: &str = "crumble_last_server.txt";
+pub const LOG: &str = "crumble_log.txt";
+pub const OLD_LOG: &str = "crumble_log_old.txt";
 /// Schlüssel und dahinter das Zertifikat, an dem der Server dieses Gerät erkennt.
 const KEY: &str = "crumble_device.key";
 /// Bis Version 0.3.0 lag das Zertifikat in einer eigenen Datei.

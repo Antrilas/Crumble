@@ -9,7 +9,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPDecoder;
 use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
-use protocol::Picture;
+use protocol::{MAX_ANIMATED_PIXELS, Picture};
 
 /// Größte Vorschau. Der Chat zeigt Bilder halb so groß, das reicht also auch für scharfe
 /// Bildschirme.
@@ -70,24 +70,38 @@ fn orientation(data: &[u8], format: ImageFormat) -> Orientation {
     found.unwrap_or(Orientation::NoTransforms)
 }
 
+fn has_two_frames(gif: &[u8]) -> Option<bool> {
+    let mut decoder = GifDecoder::new(Cursor::new(gif)).ok()?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_MEMORY);
+    decoder.set_limits(limits).ok()?;
+    let frames = decoder.into_frames().take(2);
+    Some(frames.filter(Result::is_ok).count() == 2)
+}
+
 fn inspect(data: &[u8], format: ImageFormat) -> Option<(Picture, Option<Vec<u8>>)> {
     let mut decoder = reader(data, format).into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if width as u64 * height as u64 > MAX_PIXELS {
+    let pixels = width as u64 * height as u64;
+    // Bewegte Bilder brauchen mehrere Flächen zugleich, und jede App packt sie laufend aus.
+    let animated = match format {
+        ImageFormat::Gif if pixels <= MAX_ANIMATED_PIXELS => has_two_frames(data)?,
+        ImageFormat::Gif => true,
+        ImageFormat::WebP => WebPDecoder::new(Cursor::new(data)).ok()?.has_animation(),
+        _ => false,
+    };
+    let most = if animated {
+        MAX_ANIMATED_PIXELS
+    } else {
+        MAX_PIXELS
+    };
+    if pixels > most {
         return None;
     }
     let orientation = decoder.orientation().ok()?;
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
     let (width, height) = (image.width(), image.height());
-    let animated = match format {
-        ImageFormat::Gif => {
-            let frames = GifDecoder::new(Cursor::new(data)).ok()?.into_frames();
-            frames.take(2).filter(Result::is_ok).count() == 2
-        }
-        ImageFormat::WebP => WebPDecoder::new(Cursor::new(data)).ok()?.has_animation(),
-        _ => false,
-    };
     let picture = Picture {
         width,
         height,
@@ -346,6 +360,19 @@ mod tests {
         let checked = check(&noted);
         assert_eq!(checked.cleaned.unwrap(), gif);
         assert!(checked.picture.unwrap().animated);
+    }
+
+    #[test]
+    fn huge_gifs_are_plain_files() {
+        let mut gif = Vec::new();
+        let mut encoder = GifEncoder::new(&mut gif);
+        for _ in 0..2 {
+            let frame = RgbaImage::from_pixel(2100, 2000, image::Rgba([9, 9, 9, 255]));
+            encoder.encode_frame(Frame::new(frame)).unwrap();
+        }
+        drop(encoder);
+        let checked = check(&gif);
+        assert!(checked.cleaned.is_some() && checked.picture.is_none());
     }
 
     #[test]

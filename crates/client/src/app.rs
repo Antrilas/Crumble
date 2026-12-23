@@ -7,31 +7,39 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use audio::device::Error;
 use chrono::{DateTime, Datelike, Local};
 use claudecord_client::cue;
+use claudecord_client::klipy;
 use claudecord_client::link::{FailureKind, Server, SignedIn, sign_in};
 use claudecord_client::session::{Event, Options, Session};
 use claudecord_client::settings::Settings;
+use claudecord_client::smilies::{self, SMILIES};
 use claudecord_client::state::{Row, State};
 use claudecord_client::stats::History;
 use claudecord_client::update::{self, Update};
-use claudecord_client::{AudioOptions, BadNetwork, markdown};
+use claudecord_client::{AudioOptions, BadNetwork, log, markdown};
 use protocol::look::Look;
 use protocol::{
-    ChannelKind, ClientMessage, Login, MAX_TEXT, MIN_PASSWORD, Message, PeerId, ServerMessage,
+    ChannelId, ChannelKind, ClientMessage, Login, MAX_FILES, MAX_TEXT, MIN_PASSWORD, Message,
+    PeerId, ServerMessage,
 };
 use slint::{ComponentHandle, Image, Model, ModelRc, StyledText, Timer, TimerMode, VecModel};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow,
+    GetWindowThreadProcessId,
+};
 
 use crate::clipboard;
 use crate::editor::{self, Action};
+use crate::gifs::Gifs;
 use crate::media::Media;
 use crate::preferences::Preferences;
 use crate::profile::Profile;
-use crate::{ChatKind, ChatRow, MainWindow, SideKind, SideRow};
+use crate::{ChatKind, ChatRow, MainWindow, SideKind, SideRow, Smiley, dialogs};
 
 /// So oft werden Sprechanzeige und Fensterfokus geprüft, solange es nötig ist.
 const TICK: Duration = Duration::from_millis(100);
@@ -39,6 +47,9 @@ const TICK: Duration = Duration::from_millis(100);
 const SPEAKING_TICKS: u8 = 3;
 /// Ab diesem Spitzenpegel gilt jemand als sprechend, etwa -40 dBFS.
 const SPEAKING_PEAK: f32 = 0.01;
+
+/// So oft sucht die App von selbst nach einem Update, solange ihre Version nicht zum Server passt.
+const UPDATE_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 pub struct App {
     pub ui: MainWindow,
@@ -49,11 +60,18 @@ pub struct App {
     pub state: State,
     pub session: Option<Session>,
     signing_out: bool,
+    /// Fragt sofort nach einer neuen Version, und wann das zuletzt von selbst geschah.
+    updates: Option<Sender<()>>,
+    asked: Option<Instant>,
+    /// Der Channel, zu dem das Schreibfeld gerade gehört, und Angefangenes in den anderen.
+    shown: ChannelId,
+    drafts: HashMap<ChannelId, String>,
     /// Nach dem Beenden die neue Version starten.
     restart: bool,
     side: Rc<VecModel<SideRow>>,
     pub rows: Rc<VecModel<ChatRow>>,
     pub media: Media,
+    pub gifs: Gifs,
     /// Bei wem der Lautstärkeregler offen ist.
     adjusting: String,
     /// Wer gerade spricht und wie viele Ticks das noch gilt.
@@ -174,6 +192,7 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
     crate::editor::connect(&ui);
     connect_editor(&ui);
     let media = crate::media::connect(&ui);
+    let gifs = crate::gifs::connect(&ui);
     crate::statistics::connect(&ui);
     let profile = crate::profile::connect(&ui);
     ui.on_retry(|| with_app(|app| app.with_session(Session::retry)));
@@ -186,13 +205,27 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
     let weak = ui.as_weak();
     ui.on_submit(move |id, text| {
         let fits = text.trim().len() <= MAX_TEXT;
-        let failed = id == 0 && weak.upgrade().is_some_and(|ui| ui.get_has_failed());
+        let Some(ui) = weak.upgrade() else {
+            return false;
+        };
+        let failed = id == 0 && ui.get_has_failed();
+        let too_many = id == 0 && ui.get_attachments().row_count() > MAX_FILES;
+        let offline = id != 0 && !ui.get_online();
         with_app(move |app| match () {
             _ if !fits => app.ui.set_notice("The message is too long.".into()),
             _ if failed => app.ui.set_notice("Remove the failed file first.".into()),
+            _ if too_many => {
+                let text =
+                    format!("A message can have up to {MAX_FILES} files. Remove some first.");
+                app.ui.set_notice(text.into());
+            }
+            _ if offline => {
+                let text = "Not saved, there is no connection. Try again in a moment.";
+                app.ui.set_notice(text.into());
+            }
             _ => app.submit(id as i64, &text),
         });
-        fits && !failed
+        fits && !failed && !too_many && !offline
     });
     ui.on_start_edit(|id| {
         with_app(move |app| {
@@ -204,17 +237,32 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
     });
     ui.on_edit_last(|| {
         with_app(|app| {
-            if let Some(m) = app.state.last_own() {
+            // Ein GIF hat keinen Text zum Bearbeiten.
+            let last = app.state.last_own();
+            if let Some(m) = last.filter(|m| klipy::parse(&m.text).is_none()) {
                 app.ui
                     .invoke_begin_edit(m.id as i32, m.text.as_str().into());
             }
         })
     });
     ui.on_delete(|id| {
-        with_app(move |app| app.send([ClientMessage::Delete { id: id as i64 }]));
+        with_app(move |app| {
+            if app.state.online {
+                let request = app.state.change(id as i64, None);
+                app.send([request]);
+            } else {
+                let text = "Not deleted, there is no connection.";
+                app.ui.set_notice(text.into());
+            }
+        });
     });
 
     ui.set_version(update::VERSION.into());
+    ui.on_show_log(|| {
+        if let Some(path) = log::path() {
+            dialogs::reveal(&path);
+        }
+    });
     ui.on_restart(|| {
         with_app(|app| {
             app.restart = true;
@@ -231,10 +279,15 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
         state: State::default(),
         session: None,
         signing_out: false,
+        updates: None,
+        asked: None,
+        shown: 0,
+        drafts: HashMap::new(),
         restart: false,
         side,
         rows,
         media,
+        gifs,
         adjusting: String::new(),
         speaking: Vec::new(),
         timer: Timer::default(),
@@ -248,17 +301,14 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
     let ask = update::watch(|update| {
         let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_update(update)));
     });
-    with_app(|app| {
-        let ui = app.ui.as_weak();
-        app.ui.on_check_update(move || {
-            // Ist schon ein Update eingespielt, hört niemand mehr zu.
-            if let Some(ui) = ui.upgrade()
-                && ask.send(()).is_ok()
-            {
-                ui.set_checking(true);
+    ui.on_check_update(|| {
+        with_app(|app| {
+            if app.ask_for_update() {
+                app.ui.set_checking(true);
             }
-        });
+        })
     });
+    with_app(|app| app.updates = Some(ask));
     ui.run()?;
     if let Some(mut app) = APP.take() {
         app.stop_preview();
@@ -274,6 +324,13 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
 }
 
 impl App {
+    /// `false`, wenn schon ein Update eingespielt ist. Dann hört niemand mehr zu.
+    fn ask_for_update(&self) -> bool {
+        self.updates
+            .as_ref()
+            .is_some_and(|ask| ask.send(()).is_ok())
+    }
+
     fn show_update(&self, update: Update) {
         let ready = matches!(update, Update::Ready(_));
         let is_news = ready || matches!(update, Update::Failed(..));
@@ -346,6 +403,8 @@ impl App {
         self.state = State::default();
         self.speaking.clear();
         self.show(Scroll::Follow);
+        self.drafts.clear();
+        self.media.clear();
         self.ui.set_login_note(Default::default());
         self.ui.set_login_error(reason.into());
         self.ui.set_registered(false);
@@ -433,6 +492,12 @@ impl App {
                     _ => Scroll::Follow,
                 };
                 self.state.active = is_in_foreground();
+                if let ServerMessage::Posted { message, .. } = &message
+                    && message.author != self.state.name
+                    && !self.state.active
+                {
+                    flash();
+                }
                 let company = self.state.company();
                 let requests = self.state.apply(message);
                 self.send(requests);
@@ -453,6 +518,12 @@ impl App {
             Event::Offline(failure) => {
                 self.state.go_offline();
                 self.stop_saves();
+                // Vielleicht gibt es die passende Version schon.
+                let recently = self.asked.is_some_and(|t| t.elapsed() < UPDATE_PAUSE);
+                if failure.kind == FailureKind::Version && !recently {
+                    self.asked = Some(Instant::now());
+                    self.ask_for_update();
+                }
                 if self.ui.get_password_busy() {
                     self.show_password_result("The connection was lost. Please try again", "");
                 }
@@ -462,6 +533,7 @@ impl App {
                 });
             }
             Event::VoiceFailed(reason) => {
+                log::write(&format!("Audio error: {reason}"));
                 self.ui.set_notice(format!("Audio error: {reason}").into());
             }
         }
@@ -485,7 +557,8 @@ impl App {
             let allowed = |m: &Message| !text.is_empty() || !m.files.is_empty();
             if old.is_some_and(|m| m.text != text && allowed(m)) {
                 let text = text.to_owned();
-                self.send([ClientMessage::Edit { id: editing, text }]);
+                let request = self.state.change(editing, Some(text));
+                self.send([request]);
             }
             return;
         }
@@ -501,12 +574,50 @@ impl App {
         }
     }
 
+    /// Sendet etwas sofort. Das Schreibfeld und seine Anhänge bleiben, wie sie sind.
+    pub fn post_now(&mut self, text: &str) {
+        self.ui.set_notice(Default::default());
+        let key = RandomState::new().build_hasher().finish() as i64;
+        let now = Local::now().timestamp_millis();
+        if self.state.post(text, false, key, now) {
+            let post = self.state.complete(key, Vec::new());
+            if self.state.online {
+                self.send(post);
+            }
+            self.show(Scroll::End);
+        }
+    }
+
+    /// Angefangenes bleibt in seinem Channel.
+    fn switch_draft(&mut self) {
+        let new = self.state.selected;
+        let old = std::mem::replace(&mut self.shown, new);
+        let text = self.ui.invoke_draft();
+        self.drafts.insert(old, text.into());
+        self.media.switch(old, new);
+        let text = self.drafts.remove(&new).unwrap_or_default();
+        self.ui.invoke_show_draft(text.into());
+        self.show_attachments();
+    }
+
+    /// Legt eine nicht gesendete Nachricht in einen Channel, der gerade nicht zu sehen ist.
+    pub fn put_back(&mut self, channel: ChannelId, text: String) {
+        let draft = self.drafts.entry(channel).or_default();
+        *draft = match text.is_empty() || draft.is_empty() {
+            true => text + draft,
+            false => format!("{text}\n{draft}"),
+        };
+    }
+
     pub fn show_follow(&mut self) {
         self.show(Scroll::Follow);
     }
 
     /// Bringt die Oberfläche auf den aktuellen Stand. Geändert werden nur betroffene Zeilen.
     fn show(&mut self, scroll: Scroll) {
+        if self.shown != self.state.selected {
+            self.switch_draft();
+        }
         let (ui, state) = (&self.ui, &self.state);
         ui.set_online(state.online);
         ui.set_name(state.name.as_str().into());
@@ -665,7 +776,8 @@ impl App {
             own: author == self.state.name,
             ..Default::default()
         };
-        let blocks = markdown::blocks(text);
+        let gif = klipy::parse(text).map(|picture| self.media.gif_row(&row, &picture));
+        let blocks = markdown::blocks(if gif.is_some() { "" } else { text });
         let texts = blocks.iter().map(|block| ChatRow {
             // Unlesbar ist es nie, aber dann lieber roh als gar nicht.
             text: StyledText::from_markdown(&block.markdown)
@@ -679,9 +791,10 @@ impl App {
             Row::Pending { files, .. } => self.media.rows(&row, files),
             _ => Vec::new(),
         };
-        let mut rows: Vec<_> = match text.is_empty() && !files.is_empty() {
-            true => files,
-            false => texts.chain(files).collect(),
+        let mut rows: Vec<_> = match gif {
+            Some(gif) => [gif].into_iter().chain(files).collect(),
+            None if text.is_empty() && !files.is_empty() => files,
+            None => texts.chain(files).collect(),
         };
         let last = rows.len() - 1;
         for (i, row) in rows.iter_mut().enumerate() {
@@ -815,6 +928,7 @@ fn connect_editor(ui: &MainWindow) {
     ui.on_load_rich(|text| editor::load(&text));
     ui.on_read_rich(|| editor::read().unwrap_or_default().into());
     ui.on_focus_rich(editor::focus);
+    ui.on_unfocus_rich(editor::unfocus);
     ui.on_apply_format(|i| {
         use Action::*;
         let actions = [Bold, Italic, Strike, Heading, Bullets, Numbers];
@@ -822,6 +936,14 @@ fn connect_editor(ui: &MainWindow) {
             editor::format(*action);
         }
     });
+    let picker = SMILIES.iter().enumerate().map(|(i, (name, typed))| Smiley {
+        character: smilies::character(i).to_string().into(),
+        code: format!(":{name}:").into(),
+        hint: format!(":{name}:  {typed}").trim_end().into(),
+    });
+    ui.set_smilies(ModelRc::new(picker.collect::<VecModel<_>>()));
+    ui.on_insert_smiley(|i| editor::insert_smiley(i as usize));
+    ui.on_insert_emoji(|text| editor::insert(&text));
     ui.on_copy_message(|text| clipboard::set_text(&text));
 }
 
@@ -857,9 +979,25 @@ pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
 }
 
 pub fn is_in_foreground() -> bool {
+    // Testfenster sollen dem Nutzer nicht den Fokus wegnehmen.
+    if cfg!(debug_assertions) && std::env::var_os("CRUMBLE_FRONT").is_some() {
+        return true;
+    }
     let mut process = 0;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
     process == std::process::id()
+}
+
+/// Lässt die Taskleiste kurz blinken. Danach bleibt der Knopf markiert, bis das Fenster vorn ist.
+fn flash() {
+    let info = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32,
+        hwnd: editor::window(),
+        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+        uCount: 3,
+        dwTimeout: 0,
+    };
+    let _ = unsafe { FlashWindowEx(&info) };
 }
 
 fn local(sent: i64) -> DateTime<Local> {

@@ -6,15 +6,19 @@ pub mod cue;
 pub mod engine;
 pub mod files;
 pub mod keys;
+pub mod klipy;
 pub mod link;
+pub mod log;
 pub mod loopback;
 pub mod markdown;
 pub mod session;
 pub mod settings;
+pub mod smilies;
 pub mod state;
 pub mod stats;
 pub mod transfer;
 pub mod update;
+pub mod web;
 
 #[derive(Clone)]
 pub struct AudioOptions {

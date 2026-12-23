@@ -4,17 +4,15 @@
 //! EXE lässt sich unter Windows nicht überschreiben, aber umbenennen. So liegt die neue sofort an
 //! ihrem Platz und gilt ab dem nächsten Start.
 
-use std::ffi::c_void;
 use std::path::Path;
-use std::ptr::null;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 use std::{fs, thread};
 
 use audio::device::Error;
 use aws_lc_rs::digest::{SHA256, digest};
-use windows::Win32::Networking::WinHttp::*;
-use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::{log, web};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/Antrilas/Crumble/releases/latest/download/";
@@ -47,12 +45,23 @@ pub fn watch(on_update: impl Fn(Update) + Send + 'static) -> Sender<()> {
             let _ = fs::remove_file(exe.with_extension("old"));
             match newer() {
                 Ok(Some((version, hash))) => match install(&exe, &hash) {
-                    Ok(()) => return on_update(Update::Ready(version)),
-                    Err(e) => on_update(Update::Failed(version, e.to_string())),
+                    Ok(()) => {
+                        log::write(&format!("Update {version} is ready, restart to use it"));
+                        return on_update(Update::Ready(version));
+                    }
+                    Err(e) => {
+                        log::write(&format!("Update {version} failed: {e}"));
+                        on_update(Update::Failed(version, e.to_string()));
+                    }
                 },
                 Ok(None) if is_asked => on_update(Update::Latest),
-                Err(e) if is_asked => on_update(Update::Unknown(e.to_string())),
-                _ => {}
+                Ok(None) => {}
+                Err(e) => {
+                    log::write(&format!("Update check failed: {e}"));
+                    if is_asked {
+                        on_update(Update::Unknown(e.to_string()));
+                    }
+                }
             }
             is_asked = match asked.recv_timeout(INTERVAL) {
                 Ok(()) => true,
@@ -76,7 +85,7 @@ fn address(file: &str) -> String {
 
 /// Version und Prüfsumme, wenn es etwas Neueres gibt.
 fn newer() -> Result<Option<(String, String)>, Error> {
-    let text = String::from_utf8(download(&address("version.txt"))?)?;
+    let text = String::from_utf8(web::get(&address("version.txt"), MAX_SIZE)?)?;
     let mut words = text.split_whitespace();
     let (Some(version), Some(hash)) = (words.next(), words.next()) else {
         return Err("version.txt is incomplete".into());
@@ -92,7 +101,8 @@ fn number(version: &str) -> Option<[u32; 3]> {
 }
 
 fn install(exe: &Path, hash: &str) -> Result<(), Error> {
-    let data = download(&address("crumble.exe"))?;
+    log::write("Downloading an update");
+    let data = web::get(&address("crumble.exe"), MAX_SIZE)?;
     let actual = digest(&SHA256, &data);
     let actual: String = actual.as_ref().iter().map(|b| format!("{b:02x}")).collect();
     if actual != hash {
@@ -107,85 +117,6 @@ fn install(exe: &Path, hash: &str) -> Result<(), Error> {
         return Err(e.into());
     }
     Ok(())
-}
-
-struct Handle(*mut c_void);
-
-impl Handle {
-    fn new(raw: *mut c_void) -> Result<Self, Error> {
-        match raw.is_null() {
-            true => Err(windows::core::Error::from_thread().into()),
-            false => Ok(Self(raw)),
-        }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        let _ = unsafe { WinHttpCloseHandle(self.0) };
-    }
-}
-
-/// WinHTTP prüft Zertifikate, folgt Weiterleitungen und kennt den Proxy des Systems.
-fn download(url: &str) -> Result<Vec<u8>, Error> {
-    let (scheme, rest) = url.split_once("://").ok_or("Invalid address")?;
-    let (host, path) = rest.split_once('/').ok_or("Invalid address")?;
-    let secure = scheme == "https";
-    let (host, port) = match host.split_once(':') {
-        Some((host, port)) => (host, port.parse()?),
-        None => (host, if secure { 443 } else { 80 }),
-    };
-    let flags = match secure {
-        true => WINHTTP_FLAG_SECURE,
-        false => WINHTTP_OPEN_REQUEST_FLAGS(0),
-    };
-    unsafe {
-        let session = Handle::new(WinHttpOpen(
-            w!("Crumble"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ))?;
-        let connection = Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), port, 0))?;
-        let request = Handle::new(WinHttpOpenRequest(
-            connection.0,
-            w!("GET"),
-            &HSTRING::from(format!("/{path}")),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            null(),
-            flags,
-        ))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
-        let (mut status, mut size) = (0u32, 4u32);
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&raw mut status).cast()),
-            &mut size,
-            std::ptr::null_mut(),
-        )?;
-        if status != 200 {
-            return Err(format!("The server answered with status {status}").into());
-        }
-        let mut data = Vec::new();
-        let mut buffer = vec![0u8; 64 * 1024];
-        loop {
-            let mut read = 0;
-            let space = buffer.len() as u32;
-            WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), space, &mut read)?;
-            if read == 0 {
-                return Ok(data);
-            }
-            data.extend_from_slice(&buffer[..read as usize]);
-            if data.len() > MAX_SIZE {
-                return Err("The download is too large".into());
-            }
-        }
-    }
 }
 
 #[cfg(test)]

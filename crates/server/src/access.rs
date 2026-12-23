@@ -36,6 +36,11 @@ pub struct Account {
 }
 
 impl Account {
+    /// Ändert sich mit jedem Passwort, auch bei einem neuen Konto unter demselben Namen.
+    pub fn stamp(&self) -> &str {
+        &self.hash
+    }
+
     fn has_password(&self, password: &str) -> Result<bool, Error> {
         let hash = hash(password, &self.salt)?;
         let same = constant_time::verify_slices_are_equal(hash.as_bytes(), self.hash.as_bytes());
@@ -242,8 +247,28 @@ impl Access {
         self.save(&account)
     }
 
-    pub fn is_active(&self, name: &str) -> Result<bool, Error> {
-        Ok(self.account(name)?.is_some_and(|a| a.active))
+    /// Ob es noch dasselbe Konto mit demselben Passwort ist, siehe [`Account::stamp`].
+    pub fn is_active(&self, name: &str, stamp: &str) -> Result<bool, Error> {
+        let account = self.account(name)?;
+        Ok(account.is_some_and(|a| a.active && a.hash == stamp))
+    }
+
+    /// Vergibt ein zufälliges Passwort und meldet alle Geräte ab.
+    pub fn reset_password(&self, name: &str) -> Result<String, Error> {
+        let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        let account = self.account(name)?;
+        let mut account = account.ok_or_else(|| format!("No account named \"{name}\""))?;
+        let mut random = [0; 6];
+        rand::fill(&mut random).map_err(|_| "No randomness available")?;
+        let password = hex(&random);
+        account.set_password(&password)?;
+        self.save(&account)?;
+        for (path, person) in self.devices()? {
+            if same(&person, name) {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(password)
     }
 
     /// Schaltet ein neues Konto frei, aber kein gesperrtes.

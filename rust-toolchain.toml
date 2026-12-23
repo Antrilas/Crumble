@@ -1,0 +1,6 @@
+# Dieselbe Version hier und auf GitHub. Ab und zu von Hand erhöhen.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-unknown-linux-musl"]

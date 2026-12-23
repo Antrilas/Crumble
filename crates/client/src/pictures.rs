@@ -11,6 +11,7 @@ use image::metadata::Orientation;
 use image::{
     AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
 };
+use protocol::MAX_ANIMATED_PIXELS;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
@@ -46,13 +47,34 @@ pub fn decode(data: &[u8], room: Room) -> Option<Pixels> {
     Some(pixels(image, room))
 }
 
+/// Auf die Maße vom Server ist kein Verlass.
+fn is_playable(decoder: &impl ImageDecoder) -> bool {
+    let (width, height) = decoder.dimensions();
+    width as u64 * height as u64 <= MAX_ANIMATED_PIXELS
+}
+
 fn frames(data: &[u8]) -> Option<Frames<'_>> {
     let data = Cursor::new(data);
     match image::guess_format(data.get_ref()).ok()? {
-        ImageFormat::Gif => Some(GifDecoder::new(data).ok()?.into_frames()),
-        ImageFormat::WebP => Some(WebPDecoder::new(data).ok()?.into_frames()),
+        ImageFormat::Gif => {
+            let mut decoder = GifDecoder::new(data).ok()?;
+            let mut limits = Limits::default();
+            limits.max_alloc = Some(MAX_MEMORY);
+            decoder.set_limits(limits).ok()?;
+            is_playable(&decoder).then(|| decoder.into_frames())
+        }
+        ImageFormat::WebP => {
+            let decoder = WebPDecoder::new(data).ok()?;
+            is_playable(&decoder).then(|| decoder.into_frames())
+        }
         _ => None,
     }
+}
+
+/// Ob es mehr als ein Einzelbild gibt.
+pub fn is_animated(data: &[u8]) -> bool {
+    let frames = frames(data).into_iter().flatten().take(2);
+    frames.filter(Result::is_ok).count() == 2
 }
 
 /// Wie lange ein bewegtes Bild noch läuft. Wer es anzeigt, verlängert laufend. So hört es von

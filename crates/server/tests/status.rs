@@ -40,9 +40,12 @@ async fn get(server: &TestServer, path: &str, cookie: &str) -> String {
 }
 
 async fn request(server: &TestServer, text: &str) -> String {
+    request_from(server, common::LOCAL.0.into(), text).await
+}
+
+async fn request_from(server: &TestServer, from: std::net::IpAddr, text: &str) -> String {
     let (mut stream, other) = tokio::io::duplex(64 * 1024);
     let server = server.server.clone();
-    let from = common::LOCAL.0.into();
     tokio::spawn(async move { server::status::answer(other, from, &server).await.unwrap() });
     // In zwei Teilen, wie es im Netz vorkommen kann.
     let (start, rest) = text.split_at(text.len() - 5);
@@ -162,6 +165,82 @@ async fn activates_new_accounts_and_deletes_users() {
     assert!(request(&server, &foreign).await.starts_with("HTTP/1.1 404"));
     // Wer gesperrt wird, ist sofort draußen.
     server.access.set_active("Chef", false).unwrap();
+    let answer = get(&server, "/werte", &cookie).await;
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+}
+
+#[tokio::test]
+async fn attempts_count_per_visitor_behind_the_proxy() {
+    let server = TestServer::start();
+    sign_in(&server).await;
+    let proxy = "192.0.2.1".parse().unwrap();
+    server.server.trust_proxy(proxy);
+    let attempt = async |from, visitor: &str, password: &str| {
+        let body = format!(r#"{{"name":"chef","password":"{password}"}}"#);
+        let text = format!(
+            "POST /anmelden HTTP/1.1\r\nX-Claudecord: 1\r\nX-Forwarded-For: 1.1.1.1, {visitor}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        request_from(&server, from, &text).await
+    };
+    for n in 0..11 {
+        let answer = attempt(proxy, "198.51.100.1", "falsch").await;
+        assert_eq!(answer.contains("Too many"), n == 10, "{n}: {answer}");
+    }
+    // Andere Besucher betrifft das nicht, und Erfolge zählen nicht.
+    for _ in 0..12 {
+        let answer = attempt(proxy, "198.51.100.2", PASSWORD).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+    // Wer nicht über den Proxy kommt, kann keine Adresse vortäuschen.
+    let direct = "203.0.113.9".parse().unwrap();
+    for n in 0..11 {
+        let answer = attempt(direct, &format!("198.51.100.{n}"), "falsch").await;
+        assert_eq!(answer.contains("Too many"), n == 10, "{n}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_reused_name_is_marked_and_old_sessions_end() {
+    let server = TestServer::start();
+    let cookie = sign_in(&server).await;
+    let mut max = server.join("Max").await;
+    let (channel, text) = (1, "hallo".to_owned());
+    let post = ClientMessage::Post {
+        channel,
+        key: 1,
+        text,
+        files: Vec::new(),
+    };
+    max.send(post).await;
+    max.next().await;
+    max.connection.close(0u32.into(), b"");
+    server.access.remove("Max").unwrap();
+    let device = identity::generate().unwrap();
+    let login = protocol::Login {
+        name: "max".into(),
+        password: PASSWORD.into(),
+        register: true,
+    };
+    assert!(
+        server
+            .hello(server.address, device, Some(login))
+            .await
+            .is_err()
+    );
+    // Es gilt die frühere Schreibweise.
+    let body = get(&server, "/werte", &cookie).await;
+    assert!(
+        body.contains(r#""known":["Max"],"waiting":["Max"]"#),
+        "{body}"
+    );
+
+    // Ein neues Konto unter demselben Namen übernimmt keine Anmeldung.
+    server.access.remove("Chef").unwrap();
+    let device = Fingerprint::of(&identity::generate().unwrap().0);
+    server.access.register(device, "Chef", PASSWORD).unwrap();
+    server.access.set_active("Chef", true).unwrap();
     let answer = get(&server, "/werte", &cookie).await;
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
 }

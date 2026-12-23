@@ -19,7 +19,7 @@ use crate::call::{Call, Line, half_rtt_hns};
 use crate::engine::SharedMic;
 use crate::link::{Failure, Link, Server};
 use crate::transfer::{self, Source, Step};
-use crate::{AudioOptions, BadNetwork, Random, stats};
+use crate::{AudioOptions, BadNetwork, Random, log, stats};
 
 /// Abstand der Messwerte für den Server in Sekunden.
 const REPORT_TICKS: u32 = 2;
@@ -211,10 +211,14 @@ impl Worker {
 
     async fn stay_connected(&mut self) -> Result<(), Closed> {
         let mut delay = Duration::from_secs(1);
+        // Bei jedem Versuch derselbe Grund soll das Protokoll nicht füllen.
+        let mut logged = String::new();
         loop {
             let (server, data) = (&self.server, &self.options.data);
             let failure = match Link::open(server, data, None).await {
                 Ok(link) => {
+                    log::write("Connected");
+                    logged.clear();
                     delay = Duration::from_secs(1);
                     let failure = self.talk(link).await;
                     *lock(&self.shared.line) = None;
@@ -222,6 +226,10 @@ impl Worker {
                 }
                 Err(failure) => failure,
             };
+            if failure.reason != logged {
+                log::write(&format!("Offline: {}", failure.reason));
+                logged.clone_from(&failure.reason);
+            }
             let fatal = failure.is_final();
             if fatal {
                 self.hang_up().await;

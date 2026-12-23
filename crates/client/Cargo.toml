@@ -32,6 +32,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", 
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 slint = { version = "~1.19.1", default-features = false, features = ["accessibility", "backend-winit", "compat-1-2", "renderer-software", "std", "unstable-winit-030"] }
 windows = { workspace = true, features = [
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_Com",

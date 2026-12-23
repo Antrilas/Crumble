@@ -27,6 +27,8 @@ pub struct State {
     pub people: Vec<String>,
     /// Dieser Direktchat soll angezeigt werden, sobald der Server ihn liefert.
     opening: Option<String>,
+    /// Vom Server noch nicht bestätigte Änderungen eigener Nachrichten, `None` heißt gelöscht.
+    changes: BTreeMap<MessageId, Option<String>>,
     /// Der angezeigte Text-Channel, 0 vor der ersten Anmeldung.
     pub selected: ChannelId,
     /// Ob der Nutzer das Fenster gerade vor sich hat. Nur dann gilt Neues als gelesen.
@@ -289,6 +291,7 @@ impl State {
             }
             ServerMessage::Posted { key, message } => return self.posted(key, message),
             ServerMessage::Edited(message) => {
+                self.changes.remove(&message.id);
                 if let Some(c) = self.channel(message.channel)
                     && let Some(old) = c.messages.get_mut(&message.id)
                 {
@@ -296,6 +299,7 @@ impl State {
                 }
             }
             ServerMessage::Deleted { channel, id } => {
+                self.changes.remove(&id);
                 if let Some(c) = self.channel(channel) {
                     c.messages.remove(&id);
                 }
@@ -337,6 +341,9 @@ impl State {
             let first = |c: &&ChannelState| c.info.kind == ChannelKind::Text;
             self.selected = self.channels.iter().find(first).map_or(0, |c| c.info.id);
         }
+        // Gingen womöglich mit der alten Verbindung verloren. Ein zweites Mal schadet nicht.
+        let changes = self.changes.iter();
+        requests.extend(changes.map(|(id, text)| change(*id, text.clone())));
         requests.extend(self.select(self.selected));
         requests
     }
@@ -444,12 +451,19 @@ impl State {
         None
     }
 
-    /// Nimmt eine Nachricht zurück, die nicht zu senden ist, und liefert ihren Text.
-    pub fn take_back(&mut self, key: i64) -> Option<String> {
+    /// Ändert eine eigene Nachricht oder löscht sie mit `None`. Zu sehen ist es erst, wenn der
+    /// Server es bestätigt.
+    pub fn change(&mut self, id: MessageId, text: Option<String>) -> ClientMessage {
+        self.changes.insert(id, text.clone());
+        change(id, text)
+    }
+
+    /// Nimmt eine Nachricht zurück, die nicht zu senden ist: ihr Channel und ihr Text.
+    pub fn take_back(&mut self, key: i64) -> Option<(ChannelId, String)> {
         let mut channels = self.channels.iter_mut();
         channels.find_map(|c| {
             let i = c.pending.iter().position(|p| p.key == key)?;
-            Some(c.pending.remove(i).text)
+            Some((c.info.id, c.pending.remove(i).text))
         })
     }
 
@@ -457,6 +471,13 @@ impl State {
     pub fn last_own(&self) -> Option<&Message> {
         let mut messages = self.current()?.messages.values();
         messages.rfind(|m| m.author == self.name)
+    }
+}
+
+fn change(id: MessageId, text: Option<String>) -> ClientMessage {
+    match text {
+        Some(text) => ClientMessage::Edit { id, text },
+        None => ClientMessage::Delete { id },
     }
 }
 
@@ -650,6 +671,25 @@ mod tests {
     }
 
     #[test]
+    fn unconfirmed_changes_are_sent_again() {
+        let mut state = started(2, 2);
+        let edit = state.change(1, Some("neu".into()));
+        let delete = state.change(2, None);
+        state.go_offline();
+        assert_eq!(
+            state.apply(welcome(2, 2)),
+            [edit, delete.clone(), ask(None)]
+        );
+        state.apply(ServerMessage::Edited(message(1, "Anna", 0)));
+        state.go_offline();
+        assert_eq!(state.apply(welcome(2, 2)), [delete, ask(None)]);
+        let channel = GENERAL;
+        state.apply(ServerMessage::Deleted { channel, id: 2 });
+        state.go_offline();
+        assert_eq!(state.apply(welcome(2, 2)), [ask(None)]);
+    }
+
+    #[test]
     fn unsent_messages_survive_a_broken_connection() {
         let mut state = started(1, 1);
         state.apply(history(vec![message(1, "Anna", 0)], None, false));
@@ -659,7 +699,7 @@ mod tests {
         // Lädt noch etwas hoch, auch ohne Text erlaubt. Wird darum nicht erneut gesendet.
         assert!(state.post("", true, 8, 60_000));
         assert_eq!(rows(&state), "T 1* ? ?");
-        assert_eq!(state.take_back(8), Some(String::new()));
+        assert_eq!(state.take_back(8), Some((GENERAL, String::new())));
         assert_eq!(rows(&state), "T 1* ?");
         state.go_offline();
         assert_eq!(state.apply(welcome(1, 1)), [post, ask(None)]);

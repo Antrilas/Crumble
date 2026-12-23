@@ -134,6 +134,15 @@ pub struct Picture {
     pub animated: bool,
 }
 
+/// Größere bewegte Bilder bleiben stehen. Gepackt sind sie oft winzig, ausgepackt nicht.
+pub const MAX_ANIMATED_PIXELS: u64 = 4_000_000;
+
+impl Picture {
+    pub fn can_move(&self) -> bool {
+        self.animated && self.width as u64 * self.height as u64 <= MAX_ANIMATED_PIXELS
+    }
+}
+
 /// Erste Nachricht jedes weiteren Streams.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FileRequest {

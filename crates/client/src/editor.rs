@@ -5,14 +5,18 @@
 //! Markdown.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::io::Cursor;
 use std::ptr::null_mut;
 
 use audio::device::Error;
 use claudecord_client::markdown::{self, Kind, Line, Style};
+use claudecord_client::smilies::{self, SMILIES};
+use image::{GenericImageView, ImageFormat};
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow};
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CreateFontW, DT_NOPREFIX, DT_SINGLELINE, DeleteObject, DrawTextW, GetDC,
     HGDIOBJ, InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
@@ -24,7 +28,7 @@ use windows::Win32::UI::Controls::{
     EM_EMPTYUNDOBUFFER, EM_GETSEL, EM_REPLACESEL, EM_SCROLLCARET, EM_SETSEL, NMHDR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, SHCreateMemStream, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BSTR, HSTRING, Interface, PCWSTR, w};
 
@@ -36,6 +40,12 @@ const SIZES: [f32; 4] = [10.5, 16.5, 14.25, 12.0];
 const BACKGROUND: u32 = 0x39_2D_26; // Wie `Theme.raised`, hier in der Reihenfolge BGR.
 const TEXT: u32 = 0xF8_F2_EE;
 const DIM: u32 = 0xB6_A5_9A;
+/// Kantenlänge eines Smileys und wie weit er über die Grundlinie ragt, in 1/100 mm.
+const SMILEY: (i32, i32) = (530, 410);
+/// Rich Edit setzt für jedes Bild dieses Zeichen. Welcher Smiley es ist, steht in der
+/// Schriftfarbe, die an einem Bild nicht zu sehen ist.
+const OBJECT: u16 = 0xFFFC;
+const SMILEY_COLOR: i32 = 0x01_00_00;
 /// Abstand des Texts vom Listenzeichen, in Punkt.
 const INDENT: f32 = 16.0;
 
@@ -49,6 +59,7 @@ struct Editor {
     /// Beim Füllen von außen gehen keine Meldungen an die App.
     loading: Cell<bool>,
     hint: RefCell<HSTRING>,
+    pictures: Vec<Vec<u8>>,
     scale: Cell<f32>,
 }
 
@@ -89,11 +100,22 @@ pub fn connect(ui: &MainWindow) {
         let RawWindowHandle::Win32(handle) = handle.as_raw() else {
             return;
         };
+        make_opaque(HWND(handle.hwnd.get() as _));
         if let Ok(editor) = Editor::new(HWND(handle.hwnd.get() as _)) {
             let _ = EDITOR.with(|e| e.set(editor));
             with_app(|app| app.editor_ready());
         }
     });
+}
+
+/// Slint legt jedes Fenster durchsichtig an. Das Schreibfeld zeichnet aber Windows, ohne Angabe zur
+/// Deckkraft, und dann schienen die Fenster dahinter durch.
+fn make_opaque(window: HWND) {
+    let off = DWM_BLURBEHIND {
+        dwFlags: DWM_BB_ENABLE,
+        ..Default::default()
+    };
+    let _ = unsafe { DwmEnableBlurBehindWindow(window, &off) };
 }
 
 /// Lage in Pixeln des Bildschirms, bezogen auf das Fenster. Ohne sie ist das Feld verborgen.
@@ -123,6 +145,15 @@ pub fn focus() {
     with(Editor::focus);
 }
 
+/// Gibt die Tastatur an die Felder von Slint ab.
+pub fn unfocus() {
+    with(|e| unsafe {
+        if GetFocus() == e.window {
+            let _ = SetFocus(Some(e.parent));
+        }
+    });
+}
+
 /// Das Fenster der App, für Dialoge davor.
 pub fn window() -> HWND {
     with(|e| e.parent).unwrap_or_default()
@@ -140,9 +171,14 @@ pub fn load(markdown: &str) {
     with(|e| {
         e.loading.set(true);
         let _ = e.load(&markdown::parse(markdown));
+        if markdown.is_empty() {
+            // Die nächste Nachricht beginnt ohne Formatierung.
+            let _ = e.reset_style();
+        }
         e.loading.set(false);
         e.request_height();
     });
+    later(App::show_format);
 }
 
 /// Der Inhalt als Markdown.
@@ -165,6 +201,27 @@ pub fn current_format() -> Option<Format> {
 
 pub fn insert(text: &str) {
     with(|e| e.insert(&text.replace("\r\n", "\r").replace('\n', "\r")));
+}
+
+/// Fügt einen Smiley ein.
+pub fn insert_smiley(index: usize) {
+    with(|e| {
+        let _ = e.replace_selection(index);
+        e.focus();
+    });
+}
+
+/// Die Bilder für Rich Edit, einzeln als PNG.
+fn pictures() -> Option<Vec<Vec<u8>>> {
+    let strip = image::load_from_memory(include_bytes!("../ui/smilies.png")).ok()?;
+    let size = strip.height();
+    let picture = |i| {
+        let mut png = Cursor::new(Vec::new());
+        let picture = strip.view(i * size, 0, size, size).to_image();
+        picture.write_to(&mut png, ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    };
+    (0..SMILIES.len() as u32).map(picture).collect()
 }
 
 impl Editor {
@@ -205,12 +262,27 @@ impl Editor {
                 document,
                 loading: Cell::new(true),
                 hint: RefCell::default(),
+                pictures: pictures().unwrap_or_default(),
                 scale: Cell::new(1.0),
             };
             editor.set_defaults();
             editor.loading.set(false);
             Ok(editor)
         }
+    }
+
+    fn reset_style(&self) -> windows::core::Result<()> {
+        unsafe {
+            // Auch das letzte Zeilenende, von dort übernimmt Rich Edit den Stil.
+            let all = self.range(0, i32::MAX)?.GetFont()?;
+            for font in [all, self.document.GetSelection()?.GetFont()?] {
+                font.SetBold(OFF)?;
+                font.SetItalic(OFF)?;
+                font.SetStrikeThrough(OFF)?;
+                font.SetSize(SIZES[0])?;
+            }
+        }
+        Ok(())
     }
 
     fn set_defaults(&self) {
@@ -244,8 +316,70 @@ impl Editor {
 
     /// Ein Zeilenende ist hier immer `\r`.
     fn insert(&self, text: &str) {
+        self.use_text_color();
         let text = HSTRING::from(text);
         send(self.window, EM_REPLACESEL, 1, text.as_ptr() as isize);
+    }
+
+    /// Neben einem Smiley übernähme neuer Text sonst dessen Farbe.
+    fn use_text_color(&self) {
+        let set = || unsafe {
+            let font = self.document.GetSelection()?.GetFont()?;
+            if font.GetForeColor()? != TEXT as i32 {
+                font.SetForeColor(TEXT as i32)?;
+            }
+            Ok::<_, windows::core::Error>(())
+        };
+        let _ = set();
+    }
+
+    /// Setzt ein Bild an die Stelle dieses Bereichs.
+    fn put_smiley(&self, start: i32, end: i32, index: usize) -> windows::core::Result<()> {
+        let Some(picture) = self.pictures.get(index) else {
+            return Ok(());
+        };
+        unsafe {
+            let range = self.range(start, end)?;
+            range.SetText(&BSTR::new())?;
+            let stream = SHCreateMemStream(Some(picture));
+            let name = BSTR::from(SMILIES[index].0);
+            let range: ITextRange2 = range.cast()?;
+            range.InsertImage(SMILEY.0, SMILEY.0, SMILEY.1, 0, &name, stream.as_ref())?;
+            let font = self.range(start, start + 1)?.GetFont()?;
+            font.SetForeColor(SMILEY_COLOR + index as i32)
+        }
+    }
+
+    /// Dahinter geht es in gewöhnlicher Farbe weiter.
+    fn replace_selection(&self, index: usize) -> windows::core::Result<()> {
+        unsafe {
+            let selection = self.document.GetSelection()?;
+            let start = selection.GetStart()?;
+            self.put_smiley(start, selection.GetEnd()?, index)?;
+            selection.SetRange(start + 1, start + 1)?;
+            selection.GetFont()?.SetForeColor(TEXT as i32)
+        }
+    }
+
+    /// Macht aus einem gerade beendeten Wort wie `:)` einen Smiley.
+    fn convert_word(&self) -> windows::core::Result<()> {
+        unsafe {
+            let selection = self.document.GetSelection()?;
+            let at = selection.GetStart()?;
+            if at != selection.GetEnd()? {
+                return Ok(());
+            }
+            let before = self.range((at - 32).max(0), at)?.GetText()?;
+            let text = String::from_utf16_lossy(&before);
+            let word = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+            if let [Ok(index)] = smilies::split(word)[..] {
+                let start = at - word.encode_utf16().count() as i32;
+                self.put_smiley(start, at, index)?;
+                selection.SetRange(start + 1, start + 1)?;
+                selection.GetFont()?.SetForeColor(TEXT as i32)?;
+            }
+        }
+        Ok(())
     }
 
     fn is_empty(&self) -> bool {
@@ -267,8 +401,13 @@ impl Editor {
             set_list(&all.GetPara()?, tomListNone.0)?;
             self.set_defaults();
             let mut start = 0;
+            // Am Ende von hinten ersetzen, dann stimmen die Stellen davor noch.
+            let mut found = Vec::new();
             for line in lines {
                 let length = |text: &str| text.encode_utf16().count() as i32;
+                for (at, size, index) in smilies::positions(&line.text()) {
+                    found.push((start + at, start + at + size, index));
+                }
                 let end = start + length(&line.text());
                 match line.kind {
                     Kind::Text => {}
@@ -307,6 +446,9 @@ impl Editor {
                     start = next;
                 }
                 start = end + 1;
+            }
+            for (start, end, index) in found.into_iter().rev() {
+                self.put_smiley(start, end, index)?;
             }
             let _ = self.document.Unfreeze();
             send(self.window, EM_EMPTYUNDOBUFFER, 0, 0);
@@ -355,7 +497,18 @@ impl Editor {
                     };
                     let from = (at - start) as usize;
                     let run = &part[from..(next - start) as usize];
-                    line.push(&String::from_utf16_lossy(run), style);
+                    let index = font.GetForeColor()? - SMILEY_COLOR;
+                    // Text direkt daneben kann dieselbe Farbe haben, er bleibt Text.
+                    for part in run.split_inclusive(|c| *c == OBJECT) {
+                        let (text, has_smiley) = match part {
+                            [text @ .., OBJECT] => (text, true),
+                            text => (text, false),
+                        };
+                        line.push(&String::from_utf16_lossy(text), style);
+                        if has_smiley && let Some((name, _)) = SMILIES.get(index as usize) {
+                            line.push(&format!(":{name}:"), style);
+                        }
+                    }
                     at = next;
                 }
                 lines.push(line);
@@ -602,6 +755,14 @@ unsafe extern "system" fn on_message(
     };
     if done {
         return LRESULT(0);
+    }
+    if message == WM_CHAR && w.0 >= b' ' as usize {
+        with(|e| {
+            if w.0 == b' ' as usize {
+                let _ = e.convert_word();
+            }
+            e.use_text_color();
+        });
     }
     let result = unsafe { DefSubclassProc(window, message, w, l) };
     if message == WM_PAINT {

@@ -1,3 +1,4 @@
+import { GifTile } from "gifs.slint";
 import { PremiumPage } from "premium.slint";
 import { StatsPage, StatGroup, StatRow } from "stats.slint";
 import { ProfilePage, CookieTile, ToppingRow } from "profile.slint";
@@ -5,7 +6,7 @@ import { Theme, TextButton, IconButton, Field, Cookie } from "theme.slint";
 import { Sidebar, SideRow, SideKind } from "sidebar.slint";
 import { Viewer } from "viewer.slint";
 import { SettingsPage } from "settings.slint";
-import { Chat, ChatRow, ChatKind, Format, Attachment } from "chat.slint";
+import { Chat, ChatRow, ChatKind, Format, Attachment, Smiley } from "chat.slint";
 
 export { SideRow, SideKind, ChatRow, ChatKind }
 
@@ -121,6 +122,7 @@ export component MainWindow inherits Window {
     in property <string> update-note;
     in-out property <bool> checking;
     callback check-update();
+    callback show-log();
     callback restart();
 
     in property <bool> registered;
@@ -180,6 +182,20 @@ export component MainWindow inherits Window {
     callback choose-files <=> chat.choose-files;
     callback remove-attachment <=> chat.remove-attachment;
     callback paste-files <=> chat.paste-files;
+    in property <[Smiley]> smilies <=> chat.smilies;
+    callback insert-smiley <=> chat.insert-smiley;
+    callback insert-emoji <=> chat.insert-emoji;
+    callback unfocus-rich <=> chat.unfocus-rich;
+    in property <bool> gifs-available <=> chat.gifs-available;
+    in property <[GifTile]> gifs <=> chat.gifs;
+    in property <length> gifs-height <=> chat.gifs-height;
+    in property <[string]> gif-categories <=> chat.gif-categories;
+    in property <string> gifs-note <=> chat.gifs-note;
+    callback search-gifs <=> chat.search-gifs;
+    callback more-gifs <=> chat.more-gifs;
+    callback want-gif <=> chat.want-gif;
+    callback send-gif <=> chat.send-gif;
+    callback close-gifs <=> chat.close-gifs;
     callback wanted <=> chat.wanted;
     callback open-file <=> chat.open-file;
     callback save-file <=> chat.save-file;
@@ -193,6 +209,8 @@ export component MainWindow inherits Window {
     callback close-viewer();
     public function focus-input() { chat.focus-input(); }
     public function restore-text(text: string) { chat.restore-text(text); }
+    public function draft() -> string { return chat.draft(); }
+    public function show-draft(text: string) { chat.show-draft(text); }
     public function place-editor() { chat.place-editor(); }
     public function submit-text(text: string) { chat.submit-text(text); }
     public function cancel-edit() { chat.cancel-edit(); }
@@ -353,6 +371,7 @@ export component MainWindow inherits Window {
         update-ready: root.update-ready;
         checking: root.checking;
         check-update => { root.check-update(); }
+        show-log => { root.show-log(); }
         restart => { root.restart(); }
         sign-out => { root.sign-out(); }
         open-stats => { root.show-stats(); }

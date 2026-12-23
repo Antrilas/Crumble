@@ -10,7 +10,8 @@ use protocol::net::Error;
 use protocol::{Channel, ChannelId, ChannelKind, File, FileId, Message, MessageId, Picture};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::access::check_name;
+use crate::access::{check_name, same};
+use crate::disk::{self, Space};
 
 /// So viele Nachrichten liefert eine Abfrage höchstens, und so viele Bytes Text ungefähr.
 /// Damit bleibt jede Antwort unter der Höchstgröße des Protokolls.
@@ -82,7 +83,8 @@ PRAGMA user_version = 4;
 ";
 
 /// So viel Platz dürfen alle Dateien zusammen belegen.
-const MAX_STORAGE: i64 = 30_000_000_000;
+pub const MAX_STORAGE: u64 = 30_000_000_000;
+pub const NO_SPACE: &str = "There is not enough storage left on the server to upload files";
 /// So lange bleibt eine hochgeladene Datei liegen, deren Nachricht nie kam.
 const UNUSED_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -192,6 +194,29 @@ impl Store {
             ChannelKind::Direct => (kind, Audience::Pair(name)),
             _ => (kind, Audience::Everyone),
         }))
+    }
+
+    /// Wie sich jemand bisher geschrieben hat, der hier schon war. An der genauen Schreibweise
+    /// hängen Nachrichten und Direktchats.
+    pub fn former_name(&self, name: &str) -> Result<Option<String>, Error> {
+        for query in [
+            "SELECT author FROM messages GROUP BY author ORDER BY max(id) DESC",
+            "SELECT person FROM looks UNION SELECT person FROM reads",
+        ] {
+            let mut query = self.db.prepare_cached(query)?;
+            let names = query.query_map([], |r| r.get(0))?;
+            let names = names.collect::<Result<Vec<String>, _>>()?;
+            if let Some(found) = names.into_iter().find(|n| same(n, name)) {
+                return Ok(Some(found));
+            }
+        }
+        let mut query = self
+            .db
+            .prepare_cached("SELECT name FROM channels WHERE kind = 2")?;
+        let pairs = query.query_map([], |r| r.get(0))?;
+        let pairs = pairs.collect::<Result<Vec<String>, _>>()?;
+        let mut names = pairs.iter().flat_map(|pair| pair.split(SEPARATOR));
+        Ok(names.find(|n| same(n, name)).map(str::to_owned))
     }
 
     pub fn looks(&self) -> Result<Vec<(String, Look)>, Error> {
@@ -384,12 +409,21 @@ impl Store {
         for id in unused.collect::<Result<Vec<_>, _>>()? {
             self.erase(id);
         }
-        let sum = "SELECT ifnull(sum(size), 0) FROM files";
-        let used: i64 = self.db.query_row(sum, [], |r| r.get(0))?;
-        if used + size as i64 > MAX_STORAGE {
-            return Err("There is no space left on the server".into());
+        if self.files_size()? + size > MAX_STORAGE {
+            return Err(NO_SPACE.into());
         }
         Ok(())
+    }
+
+    /// Was alle Dateien zusammen belegen.
+    pub fn files_size(&self) -> Result<u64, Error> {
+        let sum = "SELECT ifnull(sum(size), 0) FROM files";
+        Ok(self.db.query_row(sum, [], |r| r.get::<_, i64>(0))? as u64)
+    }
+
+    /// Platz auf dem Laufwerk, auf dem die Dateien liegen.
+    pub fn space(&self) -> Result<Space, Error> {
+        disk::space(&self.files)
     }
 
     /// Räumt nach einem Absturz auf. Nur beim Start des Servers, sonst träfe es laufende Uploads.

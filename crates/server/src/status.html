@@ -36,32 +36,34 @@
   input:focus { outline: 0; border-color: #e6b570; }
   #error { color: #ffb3ad; margin: 0; }
   #out { float: right; background: #262d39; }
+  #storage p { margin: 8px 0 0; font-weight: 600; }
+  .bar { height: 8px; border-radius: 4px; background: #00000040; margin-top: 10px; overflow: hidden; }
+  .bar div { height: 100%; background: #e6b570; }
   .warn, .facts b.warn { color: #ffd58f; }
   .bad, .facts b.bad { color: #ffb3ad; }
 </style>
 <main>
   <button id="out" hidden>Sign out</button>
-  <svg id="cookie" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <svg id="cookie" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+    <path d="M32 134 V126 A96 96 0 0 1 224 126 V134" fill="none" stroke="#2F6FE0" stroke-width="17" stroke-linecap="round"/>
     <mask id="bite">
-      <rect width="64" height="64" fill="#fff"/>
-      <circle cx="44" cy="3" r="7.5"/>
-      <circle cx="54" cy="11" r="9"/>
-      <circle cx="62" cy="23" r="7.5"/>
+    <rect width="256" height="256" fill="#fff"/>
+    <circle cx="186" cy="214" r="24" fill="#000"/>
+    <circle cx="160" cy="230" r="18" fill="#000"/>
     </mask>
     <g mask="url(#bite)">
-      <circle cx="31" cy="33" r="29" fill="#b9793a"/>
-      <circle cx="30.5" cy="32" r="26.5" fill="#dca45d"/>
-      <circle cx="28" cy="29" r="20" fill="#e6b570"/>
-      <g fill="#5a3218">
-        <circle cx="21" cy="19" r="4.6"/>
-        <circle cx="37" cy="26" r="4.2"/>
-        <circle cx="16" cy="36" r="4"/>
-        <circle cx="30" cy="42" r="5"/>
-        <circle cx="46" cy="40" r="4.4"/>
-        <circle cx="19" cy="50" r="3.4"/>
-        <circle cx="39" cy="54" r="3.2"/>
-      </g>
+    <circle cx="128" cy="142" r="82" fill="#B97A35"/>
+    <circle cx="128" cy="142" r="73.8" fill="#E3A857"/>
+    <ellipse cx="107.5" cy="113.3" rx="41.0" ry="31.16" fill="#F0C27C" opacity=".45"/>
+    <circle cx="98" cy="112" r="13" fill="#4A2614"/>
+    <circle cx="148" cy="104" r="11" fill="#4A2614"/>
+    <circle cx="122" cy="150" r="14" fill="#4A2614"/>
+    <circle cx="90" cy="176" r="11" fill="#4A2614"/>
+    <circle cx="164" cy="150" r="12" fill="#4A2614"/>
+    <circle cx="130" cy="194" r="10" fill="#4A2614"/>
     </g>
+    <rect x="12" y="120" width="40" height="74" rx="18" fill="#2F6FE0"/>
+    <rect x="204" y="120" width="40" height="74" rx="18" fill="#2F6FE0"/>
   </svg>
   <h1>Crumble</h1>
   <p id="info">Loading …</p>
@@ -72,6 +74,7 @@
     <p id="error"></p>
   </form>
   <div id="content" hidden>
+  <div id="storage"></div>
   <div id="waiting"></div>
   <div id="people"></div>
   <p class="facts">Loss covers the last minute, traffic the last 10 seconds. Latency is measured from the other person's microphone to the listener's ear.</p>
@@ -79,6 +82,12 @@
   </div>
 </main>
 <script>
+// Dasselbe Bild für den Tab des Browsers
+const icon = document.createElement("link");
+icon.rel = "icon";
+icon.href = "data:image/svg+xml," + encodeURIComponent(document.getElementById("cookie").outerHTML);
+document.head.append(icon);
+
 const WINDOW = 30; // Abfragen im Abstand von 2 Sekunden
 const past = new Map();
 
@@ -121,7 +130,7 @@ function traffic(v) { return v.toFixed(1) + " kB/s"; }
 function percent(v) { return v.toFixed(1) + " %"; }
 
 async function decide(name, action, section) {
-  if (action === "delete" && !confirm("Delete the user \"" + name + "\"? This cannot be undone. Their messages stay.")) return;
+  if (action === "delete" && !confirm("Delete the user \"" + name + "\"? This cannot be undone. Their messages stay and belong to whoever joins under this name next. For a forgotten password, reset it on the server instead.")) return;
   const buttons = section.querySelectorAll("button"), info = section.querySelector("small");
   for (const b of buttons) b.disabled = true;
   try {
@@ -134,13 +143,13 @@ async function decide(name, action, section) {
   for (const b of buttons) b.disabled = false;
 }
 const shown = {};
-function showUsers(id, names, title, note, actions) {
+function showUsers(id, names, title, actions, note = () => "") {
   // Nur bei Änderungen neu aufbauen, sonst verschwinden die Knöpfe unter dem Mauszeiger.
   if (shown[id] === JSON.stringify(names)) return;
   shown[id] = JSON.stringify(names);
   const rows = names.map(name => {
     const s = el("section", undefined, "user"), who = el("div", name);
-    who.append(el("small", note));
+    who.append(el("small", note(name)));
     s.append(who);
     for (const [action, text, cls] of actions) {
       const b = el("button", text, cls);
@@ -152,9 +161,25 @@ function showUsers(id, names, title, note, actions) {
   document.getElementById(id).replaceChildren(...(title && names.length ? [el("h2", title)] : []), ...rows);
 }
 
+function size(bytes) { return bytes < 1e9 ? Math.round(bytes / 1e6) + " MB" : (bytes / 1e9).toFixed(1) + " GB"; }
+function showStorage(s) {
+  const box = el("section"), used = s.total - s.free, facts = el("p", undefined, "facts"), bar = el("div", undefined, "bar"), fill = el("div");
+  const room = Math.min(s.free - s.min_free, s.max_files - s.files); // Was noch hochgeladen werden kann
+  const cls = room <= 0 ? "bad" : s.free < 500e6 ? "warn" : "";
+  fill.style.width = used * 100 / s.total + "%";
+  bar.append(fill);
+  facts.append(el("b", size(used)), " of ", el("b", size(s.total)), " used  ·  ", el("b", size(s.free), cls), " free  ·  Chat files ", el("b", size(s.files)), " of " + size(s.max_files) + " allowed");
+  box.append(el("h2", "Storage"), facts, bar);
+  if (room <= 0) box.append(el("p", "Not enough storage left. Files can no longer be uploaded.", "bad"));
+  else if (cls) box.append(el("p", "Less than 500 MB free. Below " + size(s.min_free) + ", files can no longer be uploaded.", "warn"));
+  byId("storage").replaceChildren(box);
+}
+
 function show(status) {
-  showUsers("waiting", status.waiting, "", "would like to join", [["activate", "Activate", "main"], ["delete", "Reject"]]);
-  showUsers("users", status.users, "Users", "", [["delete", "Delete"]]);
+  showStorage(status.storage);
+  showUsers("waiting", status.waiting, "", [["activate", "Activate", "main"], ["delete", "Reject"]], name =>
+    "would like to join" + (status.known.includes(name) ? ". This name was used before. Only activate it if this is the same person, they will see the old direct chats." : ""));
+  showUsers("users", status.users, "Users", [["delete", "Delete"]]);
   const n = status.people.length, seen = new Set(), sections = [];
   const info = (n === 1 ? "1 person online" : n + " people online") + ". Server up for " + duration(status.uptime_s) + ".";
   let totalIn = 0, totalOut = 0;

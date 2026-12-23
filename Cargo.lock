@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "opusic-c",
  "rtrb",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "audio",
  "aws-lc-rs",
@@ -3769,7 +3769,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "protocol"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aws-lc-rs",
  "postcard",
@@ -4360,12 +4360,13 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
  "bytes",
  "image",
+ "libc",
  "protocol",
  "quinn",
  "rusqlite",
@@ -4373,6 +4374,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "windows",
 ]
 
 [[package]]

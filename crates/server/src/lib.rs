@@ -2,6 +2,7 @@
 //! Textchat. Dekodiert und mischt nichts.
 
 pub mod access;
+mod disk;
 mod files;
 mod picture;
 pub mod status;
@@ -9,7 +10,8 @@ pub mod store;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use access::{Access, Refusal};
@@ -26,6 +28,10 @@ use tokio::time::timeout;
 
 /// Reichlich für den Freundeskreis, begrenzt den Schaden durch Fremde.
 const MAX_CONNECTIONS: usize = 32;
+/// So viel Platz bleibt auf dem Laufwerk immer frei.
+const MIN_FREE: u64 = 100_000_000;
+/// Davon so viele je Adresse, die sich noch nicht angemeldet haben.
+const MAX_GREETING: u32 = 6;
 /// So lange darf es bis zur vollständigen Anmeldung dauern.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// So oft darf eine Adresse in dieser Zeit ein Passwort versuchen oder ein Konto anlegen.
@@ -55,6 +61,13 @@ pub struct Server {
     members: Mutex<Members>,
     /// Versuche mit Passwort je Adresse, seit dem Beginn des Zeitfensters.
     attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    /// Uploads dürfen den freien Platz nicht unter diesen Wert drücken, in Bytes.
+    pub min_free: AtomicU64,
+    /// Platz für laufende Uploads.
+    reserved: AtomicU64,
+    /// Noch nicht angemeldete Verbindungen je Adresse.
+    greeting: Mutex<HashMap<IpAddr, u32>>,
+    proxy: OnceLock<IpAddr>,
     /// Im Browser angemeldete Personen.
     sessions: Mutex<status::Sessions>,
     started: Instant,
@@ -168,9 +181,18 @@ impl Server {
             store: Mutex::new(store),
             members: Mutex::default(),
             attempts: Mutex::default(),
+            min_free: AtomicU64::new(MIN_FREE),
+            reserved: AtomicU64::new(0),
+            greeting: Mutex::default(),
+            proxy: OnceLock::new(),
             sessions: Mutex::default(),
             started: Instant::now(),
         })
+    }
+
+    /// Glaubt diesem Reverse-Proxy, von welcher Adresse eine Anfrage kommt.
+    pub fn trust_proxy(&self, address: IpAddr) {
+        let _ = self.proxy.set(address.to_canonical());
     }
 
     /// Läuft in einem eigenen Thread, Passwörter zu prüfen dauert.
@@ -187,6 +209,11 @@ impl Server {
             return Err("Too many attempts. Wait a few minutes.".into());
         }
         let Login { name, password, .. } = &login;
+        let former = match login.register {
+            true => lock(&self.store).former_name(name)?,
+            false => None,
+        };
+        let name = former.as_ref().unwrap_or(name);
         if login.register && !self.access.register(device, name, password)? {
             println!("Neues Konto wartet auf Freischaltung: {}", name.trim());
             return Err(Refusal {
@@ -194,7 +221,11 @@ impl Server {
                 reason: "Your account has been created and now needs to be activated".into(),
             });
         }
-        self.access.sign_in(device, name, password)
+        let name = self.access.sign_in(device, name, password)?;
+        if !login.register {
+            self.succeeded(address);
+        }
+        Ok(name)
     }
 
     /// Wie [`Self::admit`] nur in einem eigenen Thread. Alle anderen Geräte und Browser der
@@ -213,7 +244,8 @@ impl Server {
         let device = device.ok_or("Already gone")?;
         self.access
             .change_password(device, name, &change.old, &change.new)?;
-        lock(&self.sessions).retain(|_, (person, _)| !access::same(person, name));
+        self.succeeded(address);
+        lock(&self.sessions).retain(|_, s| !access::same(&s.name, name));
         for (other, member) in &lock(&self.members).all {
             if *other != id && access::same(&member.peer.name, name) {
                 let reason = "Your password has been changed. Please sign in again";
@@ -250,9 +282,54 @@ impl Server {
     fn may_try(&self, address: IpAddr) -> bool {
         let mut attempts = lock(&self.attempts);
         attempts.retain(|_, (since, _)| since.elapsed() < ATTEMPT_WINDOW);
-        let (_, count) = attempts.entry(address).or_insert((Instant::now(), 0));
+        let (_, count) = attempts
+            .entry(network(address))
+            .or_insert((Instant::now(), 0));
         *count += 1;
         *count <= MAX_ATTEMPTS
+    }
+
+    /// Gezählt werden sollen nur Fehlversuche.
+    fn succeeded(&self, address: IpAddr) {
+        if let Some((_, count)) = lock(&self.attempts).get_mut(&network(address)) {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// Bei IPv6 hat jeder Anschluss unzählige Adressen, dort zählt das Netz.
+fn network(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((v6.to_bits() >> 64 << 64).into()),
+        v4 => v4,
+    }
+}
+
+/// Zählt eine Verbindung mit, bis sie angemeldet ist.
+struct Greeting(Arc<Server>, IpAddr);
+
+impl Greeting {
+    /// `None`, wenn von dort schon zu viele warten.
+    fn new(server: &Arc<Server>, address: IpAddr) -> Option<Self> {
+        let address = network(address);
+        let mut greeting = lock(&server.greeting);
+        let count = greeting.entry(address).or_default();
+        (*count < MAX_GREETING).then(|| {
+            *count += 1;
+            Self(server.clone(), address)
+        })
+    }
+}
+
+impl Drop for Greeting {
+    fn drop(&mut self) {
+        let mut greeting = lock(&self.0.greeting);
+        if let Some(count) = greeting.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                greeting.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -269,17 +346,21 @@ pub async fn serve(endpoint: Endpoint, server: Arc<Server>) {
             incoming.refuse();
             continue;
         }
+        let Some(greeting) = Greeting::new(&server, incoming.remote_address().ip()) else {
+            incoming.refuse();
+            continue;
+        };
         let server = server.clone();
         tokio::spawn(async move {
-            let address = incoming.remote_address();
-            if let Err(e) = handle(incoming, server).await {
-                println!("{address}: {e}");
+            if let Err(e) = handle(incoming, server, greeting).await {
+                // Ohne Adresse: IP-Adressen gehören in kein Protokoll.
+                println!("Verbindung gescheitert: {e}");
             }
         });
     }
 }
 
-async fn handle(incoming: Incoming, server: Arc<Server>) -> Result<(), Error> {
+async fn handle(incoming: Incoming, server: Arc<Server>, greeting: Greeting) -> Result<(), Error> {
     let hello = async {
         let connection = incoming.await?;
         let (send, mut receive) = connection.accept_bi().await?;
@@ -295,7 +376,9 @@ async fn handle(incoming: Incoming, server: Arc<Server>) -> Result<(), Error> {
     let device = peer_fingerprint(&connection).ok_or("kein Zertifikat")?;
     let (s, address) = (server.clone(), connection.remote_address().ip());
     let admit = tokio::task::spawn_blocking(move || s.admit(address, device, login));
-    let name = match admit.await? {
+    let admitted = admit.await?;
+    drop(greeting);
+    let name = match admitted {
         Ok(name) => name,
         Err(Refusal { code, reason }) => {
             connection.close(code.into(), reason.as_bytes());
@@ -370,7 +453,12 @@ async fn with_store<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&mut lock(&server.store), &server)).await?
 }
 
-/// Bearbeitet die Anfragen eines Clients. Ein Fehler beendet seine Verbindung.
+/// Ob es am Server liegt, etwa an einer vollen Festplatte, und nicht an der Anfrage.
+fn is_internal(e: &Error) -> bool {
+    e.is::<rusqlite::Error>() || e.is::<std::io::Error>()
+}
+
+/// Bearbeitet die Anfragen eines Clients. Eine ungültige beendet seine Verbindung.
 async fn requests(
     server: &Arc<Server>,
     mut receive: RecvStream,
@@ -390,10 +478,14 @@ async fn requests(
             lock(&server.members).tell(id, ServerMessage::PasswordChanged(error));
             continue;
         }
-        with_store(server, move |store, server| {
-            answer(store, server, id, &name, request)
-        })
-        .await?;
+        let work =
+            move |store: &mut Store, server: &Server| answer(store, server, id, &name, request);
+        match with_store(server, work).await {
+            // Das Gespräch soll daran nicht enden. Eine Nachricht zeigt die App weiter als
+            // unbestätigt und schickt sie beim nächsten Verbinden noch einmal.
+            Err(e) if is_internal(&e) => println!("Speichern gescheitert: {e}"),
+            result => result?,
+        }
     }
 }
 

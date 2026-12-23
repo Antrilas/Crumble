@@ -3,6 +3,11 @@
 //! Anders als üblich bleibt jeder Zeilenumbruch einer. Editor und Anzeige nutzen beide diese
 //! Zeilen, darum sieht beim Schreiben alles so aus wie nachher im Chat.
 
+use crate::smilies;
+
+/// Überschrift „4“: eine Nachricht nur aus Smilies.
+pub const BIG: u8 = 4;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {
     pub bold: bool,
@@ -295,8 +300,18 @@ fn escape(text: &str, out: &mut String) {
 
 /// Teilt eine Nachricht in Stücke für die Anzeige.
 pub fn blocks(markdown: &str) -> Vec<Block> {
+    let lines = parse(markdown);
     let mut blocks: Vec<Block> = Vec::new();
-    for line in parse(markdown) {
+    if let [line] = &lines[..]
+        && line.kind == Kind::Text
+        && smilies::is_only_smilies(&line.text())
+    {
+        return vec![Block {
+            heading: BIG,
+            markdown: display(line),
+        }];
+    }
+    for line in lines {
         let heading = match line.kind {
             Kind::Heading(level) => level,
             _ => 0,
@@ -371,7 +386,8 @@ fn mask(text: &str, out: &mut String) {
                 out.push('\\');
             }
             // Einen Zeilenumbruch gibt es hier nie, andere Steuerzeichen stören nur.
-            out.push(if c.is_control() { ' ' } else { c });
+            let hidden = c.is_control() || smilies::is_reserved(c);
+            out.push(if hidden { ' ' } else { c });
         }
     };
     let (mut i, mut start) = (0, 0);
@@ -387,6 +403,13 @@ fn mask(text: &str, out: &mut String) {
             out.push_str("](<");
             push(url, out);
             out.push_str(">)");
+            i += length;
+            start = i;
+            continue;
+        }
+        if let Some((smiley, length)) = smilies::at(&text[i..], before) {
+            push(&text[start..i], out);
+            out.push(smilies::character(smiley));
             i += length;
             start = i;
             continue;

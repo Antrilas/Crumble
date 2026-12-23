@@ -202,3 +202,35 @@ fn identity_survives_restart() {
     std::fs::remove_file(dir.0.join("zertifikat.der")).unwrap();
     assert!(identity::load_or_create(&dir.0).is_err());
 }
+
+#[tokio::test]
+async fn strangers_cannot_take_all_places() {
+    let server = TestServer::start();
+    let mut endpoint = quinn::Endpoint::client(common::LOCAL.into()).unwrap();
+    let config = protocol::net::client_config(Some(server.fingerprint), device().0).unwrap();
+    endpoint.set_default_client_config(config);
+    let mut open = Vec::new();
+    for n in 0..8 {
+        let connecting = endpoint.connect(server.address, protocol::net::SERVER_NAME);
+        let connection = connecting.unwrap().await;
+        assert_eq!(connection.is_ok(), n < 6, "{n}");
+        open.extend(connection);
+    }
+    // Nach der Frist ist wieder Platz.
+    tokio::time::sleep(std::time::Duration::from_millis(5300)).await;
+    server.join("Ben").await;
+}
+
+#[test]
+fn a_new_password_can_be_assigned() {
+    let dir = TempDir::new();
+    let access = Access::open(&dir.0).unwrap();
+    let (_, own) = device();
+    access.register(own, "Anna", PASSWORD).unwrap();
+    access.sign_in(own, "Anna", PASSWORD).unwrap();
+    let password = access.reset_password("anna").unwrap();
+    assert!(access.login(own).is_err());
+    assert!(access.sign_in(own, "Anna", PASSWORD).is_err());
+    assert_eq!(access.sign_in(own, "Anna", &password).unwrap(), "Anna");
+    assert!(access.reset_password("Ben").is_err());
+}

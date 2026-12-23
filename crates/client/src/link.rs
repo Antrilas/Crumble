@@ -100,6 +100,8 @@ impl Server {
 pub enum FailureKind {
     /// Ein neuer Versuch kann helfen.
     Temporary,
+    /// App und Server passen nicht zusammen, bis eine Seite aktualisiert ist.
+    Version,
     /// Ein neuer Versuch würde nichts ändern.
     Refused,
     /// Dieses Gerät muss sich mit Name und Passwort anmelden.
@@ -115,7 +117,7 @@ pub struct Failure {
 
 impl Failure {
     pub fn is_final(&self) -> bool {
-        self.kind != FailureKind::Temporary
+        !matches!(self.kind, FailureKind::Temporary | FailureKind::Version)
     }
 }
 
@@ -144,8 +146,9 @@ impl From<ConnectionError> for Failure {
             ),
             ConnectionError::TimedOut => ("The server is not responding".into(), Temporary),
             e if is_version_mismatch(&e) => (
-                "This version does not match the server. Please update.".into(),
-                Refused,
+                "The app and the server have different versions, one of them still needs its update"
+                    .into(),
+                Version,
             ),
             e if is_wrong_server(&e) => (
                 "This server has a different key than before, someone may be impersonating it. \

@@ -15,8 +15,10 @@ server liste                  Konten anzeigen
 server freischalten <Name>    Neues oder gesperrtes Konto zulassen
 server sperren <Name>         Anmeldung verbieten
 server entfernen <Name>       Konto und Geräte einer Person entfernen. Ihre Nachrichten
-                              bleiben. Auch nötig, wenn jemand das Passwort vergessen hat.
+                              bleiben und gehören danach jedem neuen Konto mit dem Namen.
                               Sperren und Entfernen wirken beim nächsten Verbinden.
+server passwort <Name>        Neues zufälliges Passwort vergeben, wenn jemand seines
+                              vergessen hat. Alle Geräte der Person sind danach abgemeldet.
 server channel                Channels anzeigen
 server channel text <Name>    Text-Channel anlegen
 server channel voice <Name>   Voice-Channel anlegen
@@ -27,7 +29,11 @@ Optionen:
   --daten <Ordner>            Schlüssel, Zugänge, Nachrichten. Standard ./daten
   --adresse <IP:Port>         Für start, Standard 127.0.0.1:47800 (nur dieser Rechner)
   --status <IP:Port>          Für start: Statusseite dort anbieten, mit Anmeldung.
-                              Standard ist aus";
+                              Standard ist aus
+
+Umgebung:
+  CLAUDECORD_PROXY=<IP>       Reverse-Proxy vor der Statusseite. Nur ihm wird geglaubt, von
+                              welcher Adresse eine Anfrage kommt";
 
 fn main() {
     if let Err(e) = run() {
@@ -74,6 +80,13 @@ fn run() -> Result<(), Error> {
         }
         ["freischalten", name] => Access::open(&data)?.set_active(name, true),
         ["sperren", name] => Access::open(&data)?.set_active(name, false),
+        ["passwort", name] => {
+            println!(
+                "Neues Passwort: {}",
+                Access::open(&data)?.reset_password(name)?
+            );
+            Ok(())
+        }
         ["entfernen", name] => {
             println!("{} Einträge entfernt", Access::open(&data)?.remove(name)?);
             Ok(())
@@ -120,6 +133,10 @@ async fn start(
         endpoint.local_addr()?
     );
     let server = Server::new(access, store);
+    match std::env::var("CLAUDECORD_PROXY") {
+        Ok(proxy) if !proxy.is_empty() => server.trust_proxy(proxy.parse()?),
+        _ => {}
+    }
     if let Some(address) = status {
         let listener = TcpListener::bind(address).await?;
         println!("Statusseite: https://{}", listener.local_addr()?);

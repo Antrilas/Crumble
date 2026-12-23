@@ -146,6 +146,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> update-ready;
     in property <bool> checking;
     callback check-update();
+    callback show-log();
     callback restart();
     callback sign-out();
     callback open-stats();
@@ -365,6 +366,13 @@ export component SettingsPage inherits Rectangle {
                         alignment: center;
                         Text { text: "Crumble " + root.version; color: Theme.text; }
                         Hint { text: root.checking ? "Checking for updates…" : root.update-note; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: "Show log";
+                            clicked => { root.show-log(); }
+                        }
                     }
                     VerticalLayout {
                         alignment: center;

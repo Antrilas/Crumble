@@ -1,13 +1,15 @@
 //! Dateien und Bilder im Chat: anhängen, anzeigen, vergrößern, speichern.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use claudecord_client::klipy::{self, Picture};
 use claudecord_client::transfer::{Source, Step};
-use protocol::{File, FileId, MAX_FILE, MAX_FILES, clean_file_name};
+use protocol::{ChannelId, ChannelKind, File, FileId, MAX_FILE, MAX_FILES, clean_file_name};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
@@ -61,6 +63,8 @@ struct Viewer {
 pub struct Media {
     /// Über dem Schreibfeld.
     uploads: Vec<Upload>,
+    /// Dasselbe für die Channels, die gerade nicht zu sehen sind.
+    drafts: HashMap<ChannelId, Vec<Upload>>,
     /// Abgeschickt, aber noch nicht ganz hochgeladen, nach dem Schlüssel der Nachricht.
     queued: HashMap<i64, Vec<Upload>>,
     last_key: u64,
@@ -107,6 +111,7 @@ pub fn connect(ui: &MainWindow) -> Media {
     });
     Media {
         uploads: Vec::new(),
+        drafts: HashMap::new(),
         queued: HashMap::new(),
         last_key: 0,
         previews: HashMap::new(),
@@ -120,7 +125,15 @@ impl Media {
     fn all_uploads(&mut self) -> impl Iterator<Item = &mut Upload> {
         self.uploads
             .iter_mut()
+            .chain(self.drafts.values_mut().flatten())
             .chain(self.queued.values_mut().flatten())
+    }
+
+    /// Was im einen Channel angehängt ist, bleibt dort.
+    pub fn switch(&mut self, old: ChannelId, new: ChannelId) {
+        let next = self.drafts.remove(&new).unwrap_or_default();
+        self.drafts
+            .insert(old, std::mem::replace(&mut self.uploads, next));
     }
 
     pub fn has_failed(&self) -> bool {
@@ -135,6 +148,7 @@ impl Media {
     pub fn clear(&mut self) {
         self.previews.values().for_each(|p| p.life.stop());
         self.uploads.clear();
+        self.drafts.clear();
         self.queued.clear();
         self.previews.clear();
         self.saves.clear();
@@ -158,12 +172,8 @@ impl Media {
             if let Some(picture) = file.picture
                 && !preview.is_some_and(|p| p.failed)
             {
-                let (width, height) = (picture.width as f32, picture.height as f32);
-                let shrink = (SHOWN.0 / width).min(SHOWN.1 / height).min(1.0);
-                row.is_picture = true;
-                row.picture_width = (width * shrink).max(24.0);
-                row.picture_height = (height * shrink).max(24.0);
-                row.animated = picture.animated && file.size <= MAX_AUTOPLAY;
+                row.show_picture(picture.width, picture.height);
+                row.animated = plays_in_chat(file);
                 row.still = picture.animated && !row.animated;
                 if let Some(image) = preview.and_then(|p| p.image.clone()) {
                     row.picture = image;
@@ -173,6 +183,34 @@ impl Media {
             row
         };
         files.iter().map(row).collect()
+    }
+
+    /// Zeile für ein Bild von Klipy. Statt des Textes steht dort die Adresse.
+    pub fn gif_row(&self, base: &ChatRow, picture: &Picture) -> ChatRow {
+        let id = gif_id(&picture.url);
+        let title = match &picture.title[..] {
+            "" => "GIF",
+            title => title,
+        };
+        let mut row = ChatRow {
+            attached: true,
+            gif: true,
+            file: id,
+            file_name: title.into(),
+            file_note: "Not available on KLIPY".into(),
+            plain: picture.url.as_str().into(),
+            ..base.clone()
+        };
+        let preview = self.previews.get(&(id as FileId));
+        if !preview.is_some_and(|p| p.failed) {
+            row.show_picture(picture.width, picture.height);
+            row.animated = true;
+            if let Some(image) = preview.and_then(|p| p.image.clone()) {
+                row.picture = image;
+                row.loaded = true;
+            }
+        }
+        row
     }
 
     /// Zeilen einer Nachricht, deren Dateien noch hochladen.
@@ -186,6 +224,23 @@ impl Media {
         });
         rows.collect()
     }
+}
+
+impl ChatRow {
+    fn show_picture(&mut self, width: u32, height: u32) {
+        let (width, height) = (width as f32, height as f32);
+        let shrink = (SHOWN.0 / width).min(SHOWN.1 / height).min(1.0);
+        self.is_picture = true;
+        self.picture_width = (width * shrink).max(24.0);
+        self.picture_height = (height * shrink).max(24.0);
+    }
+}
+
+/// Dateien vom Server haben positive Nummern, Bilder von Klipy negative.
+fn gif_id(url: &str) -> i32 {
+    let mut hasher = DefaultHasher::new();
+    url.hash(&mut hasher);
+    -((hasher.finish() & 0x3fff_ffff) as i32) - 1
 }
 
 impl App {
@@ -236,7 +291,7 @@ impl App {
         if size > MAX_FILE {
             return self.notice(format!("{name} is larger than 50 MB."));
         }
-        if self.media.uploads.len() == MAX_FILES {
+        if self.media.uploads.len() >= MAX_FILES {
             return self.notice(format!("A message can have up to {MAX_FILES} files."));
         }
         self.media.last_key += 1;
@@ -287,8 +342,12 @@ impl App {
         for (key, name, source) in again {
             self.with_session(|s| s.upload(key, name, source));
         }
-        for preview in self.media.previews.values_mut() {
-            preview.loading = false;
+        for (id, preview) in &mut self.media.previews {
+            // Klipy läuft nicht über diese Verbindung, war ohne Netz aber auch weg.
+            match *id > 0 {
+                true => preview.loading = false,
+                false => preview.failed = false,
+            }
         }
     }
 
@@ -309,7 +368,7 @@ impl App {
         self.ui.invoke_focus_input();
     }
 
-    fn show_attachments(&self) {
+    pub fn show_attachments(&self) {
         let chips = self.media.uploads.iter().map(|u| Attachment {
             key: u.key as i32,
             name: u.name.as_str().into(),
@@ -366,28 +425,39 @@ impl App {
                 self.send_ready();
             }
             Step::Failed(reason) => {
-                let text = format!("{}: {reason}", upload.name);
+                let mut text = format!("{}: {reason}", upload.name);
                 upload.error = Some(reason);
+                if let Some(channel) = self.return_failed(key) {
+                    text += &format!(". Your message is waiting in {channel}.");
+                }
                 self.notice(text);
-                self.return_failed(key);
             }
         }
         self.show_attachments();
         self.show_follow();
     }
 
-    /// Eine schon abgeschickte Nachricht kommt zurück ins Schreibfeld.
-    fn return_failed(&mut self, key: u64) {
+    /// Eine schon abgeschickte Nachricht kommt zurück ins Schreibfeld ihres Channels. Der Name
+    /// des Channels, wenn er gerade nicht zu sehen ist.
+    fn return_failed(&mut self, key: u64) -> Option<String> {
         let mut queued = self.media.queued.iter();
         let found = queued.find(|(_, uploads)| uploads.iter().any(|u| u.key == key));
-        let Some(message) = found.map(|(message, _)| *message) else {
-            return;
-        };
+        let message = *found?.0;
         let uploads = self.media.queued.remove(&message).unwrap_or_default();
-        self.media.uploads.extend(uploads);
-        if let Some(text) = self.state.take_back(message) {
+        let (channel, text) = self.state.take_back(message)?;
+        if channel == self.state.selected {
+            self.media.uploads.extend(uploads);
             self.ui.invoke_restore_text(text.into());
+            return None;
         }
+        let waiting = self.media.drafts.entry(channel).or_default();
+        waiting.extend(uploads);
+        self.put_back(channel, text);
+        let channel = self.state.channels.iter().find(|c| c.info.id == channel)?;
+        Some(match channel.info.kind {
+            ChannelKind::Direct => format!("the chat with {}", channel.info.name),
+            _ => format!("#{}", channel.info.name),
+        })
     }
 
     fn file(&self, id: FileId) -> Option<File> {
@@ -396,8 +466,13 @@ impl App {
 
     /// Kommt laufend für jedes sichtbare Bild, das noch fehlt oder sich bewegt.
     fn want(&mut self, id: FileId) {
-        let Some(file) = self.file(id) else { return };
-        let is_animated = file.picture.is_some_and(|p| p.animated) && file.size <= MAX_AUTOPLAY;
+        let is_animated = match id > 0 {
+            true => match self.file(id) {
+                Some(file) => plays_in_chat(&file),
+                None => return,
+            },
+            false => true,
+        };
         let room = self.picture_room();
         let preview = self.media.previews.entry(id).or_default();
         let mut request = None;
@@ -418,12 +493,39 @@ impl App {
                 }
             }
         }
+        if id < 0 {
+            if request == Some(true) {
+                preview.loading = true;
+                self.load_gif(id);
+            }
+            return;
+        }
         if let Some(small) = request
             && self.state.online
         {
             preview.loading = true;
             self.with_session(|s| s.load(id, small));
         }
+    }
+
+    /// Erst das Standbild, danach läuft es wie jedes andere bewegte Bild.
+    fn load_gif(&self, id: FileId) {
+        let Some(row) = self.rows.iter().find(|r| r.file as FileId == id) else {
+            return;
+        };
+        let (url, room) = (row.plain.to_string(), self.picture_room());
+        std::thread::spawn(move || {
+            let data = klipy::load(&url).unwrap_or_default();
+            let pixels = pictures::decode(&data, room);
+            let moving = pictures::is_animated(&data).then(|| Arc::<[u8]>::from(data));
+            in_app(move |app| {
+                if let Some(preview) = app.media.previews.get_mut(&id) {
+                    preview.frozen = moving.is_none();
+                    preview.animation = moving;
+                }
+                app.show_preview_picture(id, pixels);
+            });
+        });
     }
 
     fn picture_room(&self) -> Room {
@@ -437,13 +539,14 @@ impl App {
         };
         let image = Image::from_rgba8(pixels);
         preview.image = Some(image.clone());
-        // Nur diese Zeile, sonst entstünde für jedes Bild der ganze Verlauf neu.
-        let row = self.rows.iter().position(|r| r.file as FileId == id);
-        if let Some(row) = row
-            && let Some(mut data) = self.rows.row_data(row)
-        {
-            (data.picture, data.loaded) = (image, true);
-            self.rows.set_row_data(row, data);
+        // Nur diese Zeilen, sonst entstünde für jedes Bild der ganze Verlauf neu.
+        for row in 0..self.rows.row_count() {
+            if let Some(mut data) = self.rows.row_data(row)
+                && data.file as FileId == id
+            {
+                (data.picture, data.loaded) = (image.clone(), true);
+                self.rows.set_row_data(row, data);
+            }
         }
     }
 
@@ -474,7 +577,7 @@ impl App {
         if let Some(preview) = self.media.previews.get_mut(&id) {
             preview.loading = false;
             let file = self.state.current().and_then(|c| c.file(id));
-            if file.is_some_and(|f| f.picture.is_some_and(|p| p.animated)) {
+            if file.is_some_and(|f| f.picture.is_some_and(|p| p.can_move())) {
                 preview.animation = Some(data.clone());
             }
         }
@@ -555,7 +658,7 @@ impl App {
                 }
             });
         };
-        if picture.is_some_and(|p| p.animated) {
+        if picture.is_some_and(|p| p.can_move()) {
             viewer.life.extend_forever();
             pictures::play(data, VIEWER, viewer.life.clone(), show);
         } else {
@@ -624,7 +727,11 @@ impl App {
     }
 }
 
-fn in_app(work: impl FnOnce(&mut App) + Send + 'static) {
+fn plays_in_chat(file: &File) -> bool {
+    file.size <= MAX_AUTOPLAY && file.picture.is_some_and(|p| p.can_move())
+}
+
+pub fn in_app(work: impl FnOnce(&mut App) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || with_app(work));
 }
 

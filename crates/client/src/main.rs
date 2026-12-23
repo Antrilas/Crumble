@@ -5,6 +5,7 @@ mod app;
 mod clipboard;
 mod dialogs;
 mod editor;
+mod gifs;
 mod media;
 mod pictures;
 mod preferences;
@@ -12,7 +13,7 @@ mod profile;
 mod statistics;
 
 use audio::device::Error;
-use claudecord_client::{AudioOptions, files};
+use claudecord_client::{AudioOptions, files, log, update};
 
 slint::include_modules!();
 
@@ -40,5 +41,13 @@ fn main() -> Result<(), Error> {
             folder
         }
     };
-    app::run(data, audio, server)
+    let _ = std::fs::create_dir_all(&data);
+    log::start(&data);
+    log::write(&format!("Crumble {} started", update::VERSION));
+    let result = app::run(data, audio, server);
+    match &result {
+        Ok(()) => log::write("Closed"),
+        Err(e) => log::write(&format!("Stopped: {e}")),
+    }
+    result
 }

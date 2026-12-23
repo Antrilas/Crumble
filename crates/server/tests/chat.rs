@@ -393,3 +393,17 @@ async fn files_in_direct_chats_are_private() {
     assert_eq!(ben.download(file.id, false).await.unwrap(), b"hi");
     assert!(carl.download(file.id, false).await.is_err());
 }
+
+#[tokio::test]
+async fn uploads_leave_space_on_the_server() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let server = TestServer::start();
+    let anna = server.join("Anna").await;
+    let usual = server.server.min_free.swap(u64::MAX / 2, Relaxed);
+    let reason = anna.upload("a.txt", 2, b"hi").await.unwrap_err();
+    assert!(reason.contains("not enough storage"), "{reason}");
+    // Abgelehntes hält keinen Platz belegt.
+    server.server.min_free.store(usual, Relaxed);
+    anna.upload("a.txt", 2, b"hi").await.unwrap();
+}

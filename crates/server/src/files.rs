@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::store::NO_SPACE;
 use crate::{Server, lock, picture, with_store};
 
 /// So lange darf eine Übertragung stillstehen.
@@ -112,6 +113,28 @@ impl Drop for Temporary {
     }
 }
 
+/// Platz, den eine laufende Übertragung noch belegen wird. Sonst reichte er jeder für sich, aber
+/// nicht für alle zusammen.
+struct Reserved(Arc<Server>, u64);
+
+impl Reserved {
+    fn new(server: &Arc<Server>, free: u64, size: u64) -> Result<Self, Error> {
+        let before = server.reserved.fetch_add(size, Ordering::Relaxed);
+        let reserved = Self(server.clone(), size);
+        let needed = before + size + server.min_free.load(Ordering::Relaxed);
+        match needed > free {
+            true => Err(NO_SPACE.into()),
+            false => Ok(reserved),
+        }
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        self.0.reserved.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+
 async fn upload(
     server: &Arc<Server>,
     mut receive: RecvStream,
@@ -126,9 +149,11 @@ async fn upload(
     let number = COUNT.fetch_add(1, Ordering::Relaxed);
     let place = move |store: &mut crate::store::Store, _: &Server| {
         store.make_room(size)?;
-        Ok(store.temporary_file(number))
+        Ok((store.temporary_file(number), store.space()?.free))
     };
-    let path = Temporary(with_store(server, place).await?);
+    let (path, free) = with_store(server, place).await?;
+    let _reserved = Reserved::new(server, free, size)?;
+    let path = Temporary(path);
     let mut file = tokio::fs::File::create(&path.0).await?;
     let mut received = 0;
     while let Some(chunk) = timeout(STALLED, receive.read_chunk(CHUNK, true)).await?? {

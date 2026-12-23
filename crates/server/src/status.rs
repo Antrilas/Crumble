@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::rand;
@@ -20,6 +21,7 @@ use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, rustls};
 
 use crate::access::hex;
+use crate::store::MAX_STORAGE;
 use crate::{Server, lock, with_store};
 
 const PAGE: &str = include_str!("status.html");
@@ -29,17 +31,39 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// So lange gilt eine Anmeldung im Browser, höchstens bis zum Neustart des Servers.
 const SESSION_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// Zufälliges Kennzeichen aus dem Cookie, dazu Name und Beginn.
-pub type Sessions = HashMap<String, (String, Instant)>;
+/// Nach dem zufälligen Kennzeichen aus dem Cookie.
+pub type Sessions = HashMap<String, Session>;
+
+pub struct Session {
+    pub name: String,
+    since: Instant,
+    /// Gilt nur, solange Konto und Passwort dieselben sind.
+    stamp: String,
+}
 
 #[derive(Serialize)]
 struct Status {
     uptime_s: u64,
+    /// Wartende, unter deren Namen es schon Nachrichten oder Chats gibt.
+    known: Vec<String>,
     /// Namen der Konten, die auf Freischaltung warten.
     waiting: Vec<String>,
     /// Alle anderen, auch wer gerade nicht da ist.
     users: Vec<String>,
     people: Vec<Person>,
+    storage: Storage,
+}
+
+/// Alles in Bytes.
+#[derive(Serialize)]
+struct Storage {
+    total: u64,
+    free: u64,
+    /// Darunter nimmt der Server keine Dateien mehr an.
+    min_free: u64,
+    /// Dateien aus dem Chat und wie viel sie höchstens belegen dürfen.
+    files: u64,
+    max_files: u64,
 }
 
 #[derive(Serialize)]
@@ -184,7 +208,7 @@ pub async fn answer(
         "get /" => ("200 OK", "text/html", PAGE.to_owned()),
         "post /anmelden" if own => {
             let login: Login = serde_json::from_slice(body)?;
-            let s = server.clone();
+            let (s, from) = (server.clone(), server.visitor(from, &head));
             match tokio::task::spawn_blocking(move || s.open_session(from, login)).await? {
                 Ok(token) => {
                     let seconds = SESSION_LIFETIME.as_secs();
@@ -220,7 +244,7 @@ pub async fn answer(
          Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
          X-Robots-Tag: noindex\r\nReferrer-Policy: no-referrer\r\n\
          Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; \
-         script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'\r\n\
+         script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'\r\n\
          {cookie}Connection: close\r\n\r\n",
         body.len()
     );
@@ -244,24 +268,40 @@ impl Server {
         }
         let account = self.access.check_password(&login.name, &login.password);
         let account = account.map_err(|refusal| refusal.reason)?;
+        self.succeeded(from);
         let mut token = [0; 32];
         rand::fill(&mut token).map_err(|_| "No randomness available")?;
         let token = hex(&token);
         let mut sessions = lock(&self.sessions);
-        sessions.retain(|_, (_, since)| since.elapsed() < SESSION_LIFETIME);
-        sessions.insert(token.clone(), (account.name, Instant::now()));
+        sessions.retain(|_, s| s.since.elapsed() < SESSION_LIFETIME);
+        let session = Session {
+            stamp: account.stamp().to_owned(),
+            name: account.name,
+            since: Instant::now(),
+        };
+        sessions.insert(token.clone(), session);
         Ok(token)
     }
 
     /// Wer gelöscht oder gesperrt wurde, ist sofort draußen.
     fn is_signed_in(&self, token: &str) -> bool {
         let sessions = lock(&self.sessions);
-        let name = match sessions.get(token) {
-            Some((name, since)) if since.elapsed() < SESSION_LIFETIME => name.clone(),
+        let (name, stamp) = match sessions.get(token) {
+            Some(s) if s.since.elapsed() < SESSION_LIFETIME => (s.name.clone(), s.stamp.clone()),
             _ => return false,
         };
         drop(sessions);
-        self.access.is_active(&name).unwrap_or(false)
+        self.access.is_active(&name, &stamp).unwrap_or(false)
+    }
+
+    /// Hinter dem Proxy kämen sonst alle von derselben Adresse. Die letzte Angabe stammt von ihm
+    /// selbst, davor kann jeder etwas erfinden.
+    fn visitor(&self, from: IpAddr, head: &str) -> IpAddr {
+        if self.proxy.get() != Some(&from.to_canonical()) {
+            return from;
+        }
+        let named = header(head, "x-forwarded-for").and_then(|v| v.rsplit(',').next());
+        named.and_then(|v| v.trim().parse().ok()).unwrap_or(from)
     }
 }
 
@@ -288,9 +328,30 @@ async fn decide(server: &Arc<Server>, Decision { name, action }: Decision) -> Re
 }
 
 async fn collect(server: &Arc<Server>) -> Result<Status, Error> {
-    let (channels, waiting, users) = with_store(server, |store, server| {
+    let (channels, waiting, known, users, storage) = with_store(server, |store, server| {
         let access = &server.access;
-        Ok((store.channels("")?, access.waiting()?, access.users()?))
+        let waiting = access.waiting()?;
+        let mut known = Vec::new();
+        for name in &waiting {
+            if store.former_name(name)?.is_some() {
+                known.push(name.clone());
+            }
+        }
+        let space = store.space()?;
+        let storage = Storage {
+            total: space.total,
+            free: space.free,
+            min_free: server.min_free.load(Ordering::Relaxed),
+            files: store.files_size()?,
+            max_files: MAX_STORAGE,
+        };
+        Ok((
+            store.channels("")?,
+            waiting,
+            known,
+            access.users()?,
+            storage,
+        ))
     })
     .await?;
     let channels: HashMap<ChannelId, String> =
@@ -332,8 +393,10 @@ async fn collect(server: &Arc<Server>) -> Result<Status, Error> {
     people.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     Ok(Status {
         uptime_s: server.started.elapsed().as_secs(),
+        known,
         waiting,
         users,
+        storage,
         people,
     })
 }
