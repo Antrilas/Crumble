@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::{Client, LOCAL, TestServer, copy};
 use protocol::net::{SERVER_NAME, client_config};
 use protocol::voice::Voice;
-use protocol::{ClientMessage, Peer, PeerId, ServerMessage, identity};
+use protocol::{ClientMessage, Peer, PeerId, ServerMessage, Status, identity};
 use quinn::Endpoint;
 use tokio::time::timeout;
 
@@ -68,6 +68,7 @@ async fn voice_reaches_only_the_others_in_the_channel() {
         id: ben.id,
         name: "Ben".into(),
         voice: None,
+        status: Status::Online,
     };
     while anna.next().await != ServerMessage::Peer(gone.clone()) {}
     anna.speak(43);
@@ -102,10 +103,53 @@ async fn reconnecting_device_replaces_old_connection() {
             id: c.id,
             name: "Ben".into(),
             voice: None,
+            status: Status::Online,
         })
     };
     assert_eq!(anna.next().await, here(&old));
     assert_eq!(anna.next().await, ServerMessage::Left { id: old.id });
     assert_eq!(anna.next().await, here(&new));
     assert!(old.is_refused().await);
+}
+
+#[tokio::test]
+async fn invisible_people_show_up_only_in_voice() {
+    let server = TestServer::start();
+    let mut anna = server.join("Anna").await;
+    let device = identity::generate().unwrap();
+    server.admit("Ben", &device);
+    let ben = server.hello(server.address, copy(&device), None);
+    let mut ben = ben.await.unwrap();
+    let peer = |id, voice, status| {
+        let name = "Ben".into();
+        ServerMessage::Peer(Peer {
+            id,
+            name,
+            voice,
+            status,
+        })
+    };
+    assert_eq!(anna.next().await, peer(ben.id, None, Status::Online));
+    ben.send(ClientMessage::Status(Status::Busy)).await;
+    assert_eq!(anna.next().await, peer(ben.id, None, Status::Busy));
+    ben.send(ClientMessage::Status(Status::Invisible)).await;
+    assert_eq!(anna.next().await, ServerMessage::Left { id: ben.id });
+    for status in [Status::Busy, Status::Invisible] {
+        assert_eq!(ben.next().await, peer(ben.id, None, status));
+    }
+    assert_eq!(server.join("Cem").await.peers.len(), 2);
+    assert!(matches!(anna.next().await, ServerMessage::Peer(p) if p.name == "Cem"));
+    assert!(matches!(anna.next().await, ServerMessage::Left { .. }));
+
+    ben.enter_voice(2).await;
+    assert_eq!(anna.next().await, peer(ben.id, Some(2), Status::Invisible));
+    ben.send(ClientMessage::Voice { channel: None }).await;
+    assert_eq!(anna.next().await, ServerMessage::Left { id: ben.id });
+
+    // Der Status überlebt eine neue Verbindung, und niemand sonst erfährt davon.
+    let mut ben = server.hello(server.address, device, None).await.unwrap();
+    let own = ben.peers.iter().find(|p| p.id == ben.id).unwrap();
+    assert_eq!(own.status, Status::Invisible);
+    ben.send(ClientMessage::Status(Status::Online)).await;
+    assert_eq!(anna.next().await, peer(ben.id, None, Status::Online));
 }

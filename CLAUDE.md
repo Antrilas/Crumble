@@ -22,6 +22,7 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 - Mehrere Text-Channels mit gespeichertem Verlauf
 - Nachrichten bearbeiten und löschen, Ungelesen-Markierung
 - Freundesliste: alle freigeschalteten Leute mit Online-Anzeige, Klick öffnet einen Direktchat. Er ist ein Channel der Art `Direct`, den der Server nur den beiden zeigt. Bewusst ohne Freundschaftsanfragen
+- Status, den jeder selbst unter seinem Namen einstellt: Online, Abwesend, Bitte nicht stören (Taskleiste blinkt nicht), Unsichtbar. Der Server merkt ihn sich je Person und verschweigt Unsichtbare den anderen, auch auf der Statusseite. Nur im Voice-Channel sind sie zu sehen
 - Formatierung: fett, kursiv, durchgestrichen, Überschriften, Listen, Adressen anklickbar. Code vorerst nicht, vom Nutzer so gewollt. Gesendet und gespeichert wird immer Markdown (`markdown.rs`)
 - Schreibfeld zeigt die Formatierung direkt (`editor.rs`: ein Rich Edit von Windows als eigenes Fenster über dem Slint-Feld), umschaltbar auf Markdown. Eingabe sendet, Umschalt+Eingabe neue Zeile
 - 20 eigene Smilies, angebissene Kekse ohne Punkte im Gesicht (vom Nutzer so gewählt), dazu normale Emojis. In Nachrichten als `:happy:` oder Kürzel wie `:)`. Gezeichnet in `ui/smilies.py`, das erzeugt Schrift und Bilder; Neues dort und in `smilies.rs` nur hinten anfügen. Reaktionen unter Nachrichten sind als Nächstes angedacht
@@ -34,12 +35,13 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 
 **Voice**
 - Mehrere Voice-Channels, Beitritt per Klick
-- Stummschalten, Lautstärkeregler pro Person, Sprechanzeige
+- Mikrofon und Ausgabe getrennt stummschalten (ohne Ausgabe schweigen auch die Töne), Lautstärkeregler pro Person, Sprechanzeige
+- Mikrofon und Ausgabe starten beim Beitreten im Hintergrund, solange steht dort „Connecting…“ (`open_audio` in `session.rs`). Langsames Headset nachstellen: `CRUMBLE_SLOW_AUDIO=5000` (nur Debug-Build)
 - Töne beim Beitreten und Verlassen, bei einem selbst und bei anderen im selben Channel (`cue.rs`)
 - Push-to-Talk oder automatische Spracherkennung
 - Auswahl von Mikrofon und Ausgabegerät
 
-**Scherz:** Premium-Seite mit drei Stufen, die alle dieselben 10 Funktionen haben (`premium.slint`). Ohne echte Zahlung, nie Zahlungsdaten abfragen. Alle Kauf-Knöpfe öffnen ein YouTube-Video.
+**Scherz:** Premium-Seite mit drei Stufen, die alle dieselben 10 Funktionen haben (`premium.slint`). Ohne echte Zahlung, nie Zahlungsdaten abfragen. Alle Kauf-Knöpfe öffnen ein YouTube-Video. Zwei feste Keys (`premium` in `settings.rs`) blenden den Kauf-Knopf aus und ergänzen den Fenstertitel, vom Nutzer so gewollt.
 
 **Ausdrücklich nicht gewünscht:** Video-Calls, Screen-Sharing
 
@@ -106,7 +108,7 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 - Registrieren in der App nur mit Benutzername und Passwort, keine E-Mail, keine Einladungen. Neue Konten sind gesperrt, bis sie auf der Statusseite freigeschaltet werden. Freischalten darf jeder mit freigeschaltetem Konto. Das erste Konto auf einem leeren Server ist sofort frei.
 - Nach der Anmeldung genügt der Geräteschlüssel, das Passwort wird auf dem PC nicht gespeichert. Auf dem Server liegt nur ein Argon2id-Hash.
 - Verwaltung am Server: `liste`, `freischalten <Name>`, `sperren <Name>`, `entfernen <Name>`, `passwort <Name>` (neues zufälliges Passwort, wenn jemand seines vergessen hat). Die Statusseite kann neue Konten freischalten und alle Nutzer löschen. Wer online ist, wird dabei getrennt, die Nachrichten bleiben. Sie und die Direktchats gehören danach jedem neuen Konto mit dem Namen, die Statusseite warnt davor.
-- Je Adresse höchstens 10 falsche Passwörter in 10 Minuten und 6 Verbindungen ohne Anmeldung. Hinter einem Reverse-Proxy muss dessen Adresse als `CLAUDECORD_PROXY=<IP>` in `/etc/claudecord.env` stehen, sonst zählen alle Besucher der Statusseite als einer.
+- Je Adresse höchstens 50 falsche Passwörter in 10 Minuten (ungültige Namen, neue Konten und das Warten auf die Freischaltung zählen nicht) und 6 Verbindungen ohne Anmeldung. Hinter einem Reverse-Proxy muss dessen Adresse als `CLAUDECORD_PROXY=<IP>` in `/etc/claudecord.env` stehen, sonst zählen alle Besucher der Statusseite als einer.
 - Geräte aus der Zeit der Einladungen bleiben ohne Konto zugelassen. Registriert sich so jemand unter seinem Namen am selben Gerät, ist das Konto sofort frei.
 - Den Server gibt man beim Anmelden an, ohne Port (Standard 47800). In der EXE steht keine Adresse. Den Schlüssel des Servers merkt sich die App beim ersten Verbinden (`crumble_server.txt`, nach dem Abmelden `crumble_last_server.txt`) und verweigert danach jeden anderen.
 - Alles, was die App speichert, liegt neben der EXE in Dateien, die mit `crumble_` anfangen (`files.rs`). Bis 0.2.0 lag es in `%APPDATA%\claudecord`, der erste Start holt es dort ab. Testläufe darum immer mit `--daten`, sonst ziehen die echten Daten des Nutzers um.
@@ -123,6 +125,7 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 - Ubuntu, Dienst `claudecord` (UDP 47800), Daten in `/var/lib/claudecord`. Statusseite auf TCP 8080 für alle freigeschalteten Konten, eine Admin-Rolle gibt es nicht (vom Nutzer so entschieden).
 - Aktualisieren mit `deploy/ausliefern.ps1`: bauen, hochladen, `install.sh`. Das sichert vorher Datenbank, Konten und Programm nach `/var/backups/claudecord` (die letzten 5, ohne hochgeladene Dateien). Antwortet die neue Version nicht, läuft von selbst wieder die alte.
 - Rust-Version für alle festgelegt in `rust-toolchain.toml`. Beim Release laufen Client-, Server-Tests und der Bau gleichzeitig. `lto = "fat"` bleibt, vom Nutzer so gewollt.
+- Neuerungen stehen englisch und für Nutzer verständlich in `CHANGELOG.md`, das Neueste oben, und werden mit jeder spürbaren Änderung ergänzt. Die App zeigt sie unter „What's new“ (`notes.rs`), beim Release liegen sie als `notes.md` daneben. Ohne Abschnitt für die neue Version schlägt das Release fehl.
 - Der UDP-Port muss in der Server-Firewall und in der des Anbieters offen sein.
 
 ## Etappen

@@ -130,6 +130,7 @@ fn anruf(args: impl Iterator<Item = String>) -> Result<(), Error> {
         audio,
         mic,
         volumes: HashMap::new(),
+        output_muted: false,
         bad_network,
     };
     let session = Session::start(server, options, move |event| {
@@ -166,7 +167,11 @@ fn anruf(args: impl Iterator<Item = String>) -> Result<(), Error> {
                 Event::Offline(f) if f.is_final() => ended = Some(Err(f.reason.into())),
                 Event::Offline(f) => println!("{}, neuer Versuch folgt", f.reason),
                 Event::VoiceFailed(e) => ended = Some(Err(e.into())),
-                Event::Message(_) | Event::Upload(..) | Event::Loaded(..) | Event::Saved(..) => {}
+                Event::Joining(_)
+                | Event::Message(_)
+                | Event::Upload(..)
+                | Event::Loaded(..)
+                | Event::Saved(..) => {}
             }
         }
         if let Some(call) = &*session.call() {

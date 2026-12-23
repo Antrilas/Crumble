@@ -146,6 +146,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> update-ready;
     in property <bool> checking;
     callback check-update();
+    callback open-notes();
     callback show-log();
     callback restart();
     callback sign-out();
@@ -370,20 +371,6 @@ export component SettingsPage inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         TextButton {
-                            text: "Show log";
-                            clicked => { root.show-log(); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        TextButton {
-                            text: "Latest release";
-                            clicked => { Platform.open-url("https://github.com/Antrilas/Crumble/releases/latest"); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        TextButton {
                             text: root.update-ready ? "Restart" : "Check for updates";
                             tint: Theme.accent;
                             enabled: !root.checking;
@@ -392,6 +379,16 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                     }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    TextButton { text: "What's new"; clicked => { root.open-notes(); } }
+                    TextButton {
+                        text: "Latest release";
+                        clicked => { Platform.open-url("https://github.com/Antrilas/Crumble/releases/latest"); }
+                    }
+                    TextButton { text: "Show log"; clicked => { root.show-log(); } }
                 }
                 // Verlangt die Lizenz von Slint.
                 HorizontalLayout { alignment: start; AboutSlint { } }

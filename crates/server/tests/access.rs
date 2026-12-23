@@ -142,11 +142,22 @@ async fn guessing_passwords_is_limited() {
     let (anna, print) = device();
     server.access.register(print, "Anna", PASSWORD).unwrap();
     server.access.set_active("Anna", true).unwrap();
-    for n in 0..11 {
+    // Tippfehler im Namen, neue Konten und das Warten auf die Freischaltung zählen nicht.
+    let (ben, _) = device();
+    let hello = |login| server.hello(server.address, copy(&ben), login);
+    for _ in 0..51 {
+        let (_, reason) = refusal(hello(login("ben@x", PASSWORD, true)).await);
+        assert!(reason.contains("may only"), "{reason}");
+    }
+    for register in [true, false, false] {
+        let (code, _) = refusal(hello(login("Benno", PASSWORD, register)).await);
+        assert_eq!(code, closed::PENDING as u64);
+    }
+    for n in 0..51 {
         let guess = login("Anna", "geraten geraten", false);
         let result = server.hello(server.address, copy(&anna), guess).await;
         let (_, reason) = refusal(result);
-        assert_eq!(reason.contains("Too many"), n == 10, "{n}: {reason}");
+        assert_eq!(reason.contains("Too many"), n == 50, "{n}: {reason}");
     }
     // Schon angemeldete Geräte betrifft das nicht.
     server.join("Ben").await;

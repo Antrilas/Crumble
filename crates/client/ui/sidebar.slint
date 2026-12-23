@@ -1,5 +1,5 @@
 import { ListView, Slider } from "std-widgets.slint";
-import { Theme, Icon, IconButton, Avatar, Cookie } from "theme.slint";
+import { Theme, Icon, IconButton, Avatar, Cookie, Presence, StatusDot } from "theme.slint";
 
 export enum SideKind { heading, text, voice, member, volume, premium, friend }
 
@@ -12,8 +12,8 @@ export struct SideRow {
     unread: bool,
     cookie: image,
     speaking: bool,
-    // Friend: gerade verbunden.
-    online: bool,
+    // Friend: ob und wie jemand da ist.
+    presence: Presence,
     // Member: Lautstärke ist einstellbar.
     adjustable: bool,
     percent: int,
@@ -25,6 +25,7 @@ component Entry inherits Rectangle {
     callback volume(int);
     callback volume-done();
     private property <bool> strong: root.item.unread || root.item.selected;
+    names := StatusDot { visible: false; }
 
     if root.item.kind == SideKind.heading: Text {
         x: 16px;
@@ -121,7 +122,7 @@ component Entry inherits Rectangle {
         border-radius: 14px;
         background: root.item.selected ? Theme.side-selected : touch.has-hover ? Theme.hover : transparent;
         accessible-role: button;
-        accessible-label: (root.item.kind == SideKind.text ? "Text channel " : root.item.kind == SideKind.voice ? "Voice channel " : "Chat with ") + root.item.name + (root.item.online ? ", online" : "") + (root.item.unread ? ", unread" : "");
+        accessible-label: (root.item.kind == SideKind.text ? "Text channel " : root.item.kind == SideKind.voice ? "Voice channel " : "Chat with ") + root.item.name + (root.item.kind == SideKind.friend ? ", " + names.name(root.item.presence) : "") + (root.item.unread ? ", unread" : "");
         accessible-action-default => { touch.clicked(); }
         HorizontalLayout {
             padding-left: 10px;
@@ -140,16 +141,12 @@ component Entry inherits Rectangle {
                 Avatar {
                     size: 24px;
                     cookie: root.item.cookie;
-                    opacity: root.item.online ? 1 : 0.45;
-                    if root.item.online: Rectangle {
-                        x: 16px;
-                        y: 15px;
-                        width: 10px;
-                        height: 10px;
-                        border-radius: 5px;
-                        border-width: 2px;
-                        border-color: Theme.side;
-                        background: Theme.side-speaking;
+                    opacity: root.item.presence != Presence.offline ? 1 : 0.45;
+                    if root.item.presence != Presence.offline: StatusDot {
+                        x: 14px;
+                        y: 13px;
+                        size: 13px;
+                        presence: root.item.presence;
                     }
                 }
             }
@@ -180,7 +177,36 @@ component Entry inherits Rectangle {
     }
 }
 
+component StatusChoice inherits Rectangle {
+    in property <Presence> presence;
+    in property <bool> current;
+    in property <string> note;
+    callback clicked <=> touch.clicked;
+    height: root.note == "" ? 34px : 48px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.selected : root.current ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Set status: " + dot.name(root.presence);
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; }
+    dot := StatusDot {
+        x: 10px;
+        size: 16px;
+        presence: root.presence;
+        ground: Theme.side-dark;
+    }
+    VerticalLayout {
+        x: 36px;
+        width: parent.width - 44px;
+        alignment: center;
+        Text { text: dot.name(root.presence); color: Theme.side-text; font-weight: root.current ? 700 : 400; }
+        if root.note != "": Text { text: root.note; color: Theme.side-dim; font-size: 11px; overflow: elide; }
+    }
+}
+
 export component Sidebar inherits Rectangle {
+    in property <Presence> presence;
+    callback pick-status(Presence);
     in property <[SideRow]> rows;
     in property <string> name;
     in property <image> cookie;
@@ -188,11 +214,13 @@ export component Sidebar inherits Rectangle {
     in property <string> voice-status;
     in property <bool> speaking;
     in property <bool> muted;
+    in property <bool> output-muted;
     callback select(int);
     callback join(int);
     callback open-friend(string);
     callback leave();
     callback toggle-mute();
+    callback toggle-output();
     callback open-settings();
     callback open-premium();
     callback open-stats();
@@ -299,31 +327,98 @@ export component Sidebar inherits Rectangle {
             HorizontalLayout {
                 padding: 10px;
                 padding-left: 12px;
-                spacing: 10px;
+                spacing: 7px;
                 Avatar {
                     cookie: root.cookie;
                     speaking: root.speaking;
+                    own := StatusDot {
+                        x: 23px;
+                        y: 22px;
+                        size: 15px;
+                        presence: root.presence;
+                        ground: Theme.side-dark;
+                    }
                 }
-                Text {
-                    text: root.name;
-                    color: Theme.side-text;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    overflow: elide;
+                VerticalLayout {
+                    alignment: center;
                     horizontal-stretch: 1;
+                    Text {
+                        text: root.name;
+                        color: Theme.side-text;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        height: 17px;
+                        min-width: 0;
+                        accessible-role: button;
+                        accessible-label: "Change status, now " + own.name(root.presence);
+                        accessible-action-default => { status-touch.clicked(); }
+                        status-touch := TouchArea {
+                            enabled: root.presence != Presence.offline;
+                            mouse-cursor: self.enabled ? pointer : default;
+                            clicked => { choices.show(); }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 5px;
+                            Text {
+                                text: own.name(root.presence);
+                                color: status-touch.has-hover ? Theme.side-text : Theme.side-dim;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            if status-touch.enabled: Icon {
+                                text: "\u{E70D}";
+                                font-size: 8px;
+                                color: Theme.side-dim;
+                            }
+                        }
+                    }
                 }
-                IconButton {
-                    icon: root.muted ? "\u{EC54}" : "\u{E720}";
-                    label: root.muted ? "Unmute" : "Mute";
-                    tint: root.muted ? Theme.side-danger : Theme.side-text;
-                    clicked => { root.toggle-mute(); }
+                HorizontalLayout {
+                    IconButton {
+                        width: 30px;
+                        icon: root.muted ? "\u{EC54}" : "\u{E720}";
+                        label: root.muted ? "Unmute" : "Mute";
+                        tint: root.muted ? Theme.side-danger : Theme.side-text;
+                        clicked => { root.toggle-mute(); }
+                    }
+                    IconButton {
+                        width: 30px;
+                        icon: root.output-muted ? "\u{E74F}" : "\u{E767}";
+                        label: root.output-muted ? "Turn sound on" : "Turn sound off";
+                        tint: root.output-muted ? Theme.side-danger : Theme.side-text;
+                        clicked => { root.toggle-output(); }
+                    }
+                    IconButton {
+                        width: 30px;
+                        icon: "\u{E713}";
+                        label: "Settings";
+                        tint: Theme.side-text;
+                        clicked => { root.open-settings(); }
+                    }
                 }
-                IconButton {
-                    icon: "\u{E713}";
-                    label: "Settings";
-                    tint: Theme.side-text;
-                    clicked => { root.open-settings(); }
-                }
+            }
+        }
+    }
+    choices := PopupWindow {
+        x: 8px;
+        y: root.height - 64px - self.height;
+        width: root.width - 16px;
+        height: 184px;
+        Rectangle {
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.selected;
+            background: Theme.side-dark;
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                StatusChoice { presence: Presence.online; current: root.presence == self.presence; clicked => { root.pick-status(self.presence); } }
+                StatusChoice { presence: Presence.away; current: root.presence == self.presence; clicked => { root.pick-status(self.presence); } }
+                StatusChoice { presence: Presence.busy; note: "New messages do not flash"; current: root.presence == self.presence; clicked => { root.pick-status(self.presence); } }
+                StatusChoice { presence: Presence.invisible; note: "You look offline, except in calls"; current: root.presence == self.presence; clicked => { root.pick-status(self.presence); } }
             }
         }
     }

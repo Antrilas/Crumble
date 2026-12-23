@@ -59,6 +59,11 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           test "v$version" = "$TAG"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          # Die Neuerungen dieser Version, sie stehen auch auf der Seite des Releases.
+          mkdir -p target/release
+          awk -v v="$version" '{ sub(/\r$/, "") } /^## / { on = ($2 == v); next } on' CHANGELOG.md > target/release/release.md
+          grep -q '^- ' target/release/release.md || { echo "::error::In CHANGELOG.md fehlt $version"; exit 1; }
+          cp CHANGELOG.md target/release/notes.md
       - run: rustup toolchain install
       - name: Schlüssel für Klipy vorhanden?
         env:
@@ -77,6 +82,8 @@ jobs:
           path: |
             target/release/crumble.exe
             target/release/version.txt
+            target/release/notes.md
+            target/release/release.md
           if-no-files-found: error
           retention-days: 1
 
@@ -95,4 +102,4 @@ jobs:
         run: |
           read -r version hash < version.txt
           echo "$hash  crumble.exe" | sha256sum --check
-          gh release create "$TAG" crumble.exe version.txt --verify-tag --repo "$GITHUB_REPOSITORY" --title "Crumble $version" --generate-notes
+          gh release create "$TAG" crumble.exe version.txt notes.md --verify-tag --repo "$GITHUB_REPOSITORY" --title "Crumble $version" --notes-file release.md

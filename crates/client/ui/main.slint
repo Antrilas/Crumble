@@ -1,14 +1,15 @@
 import { GifTile } from "gifs.slint";
 import { PremiumPage } from "premium.slint";
+import { NotesPage, ReleaseNotes } from "notes.slint";
 import { StatsPage, StatGroup, StatRow } from "stats.slint";
 import { ProfilePage, CookieTile, ToppingRow } from "profile.slint";
-import { Theme, TextButton, IconButton, Field, Cookie } from "theme.slint";
+import { Theme, TextButton, IconButton, Field, Cookie, Presence } from "theme.slint";
 import { Sidebar, SideRow, SideKind } from "sidebar.slint";
 import { Viewer } from "viewer.slint";
 import { SettingsPage } from "settings.slint";
 import { Chat, ChatRow, ChatKind, Format, Attachment, Smiley } from "chat.slint";
 
-export { SideRow, SideKind, ChatRow, ChatKind }
+export { SideRow, SideKind, ChatRow, ChatKind, Presence }
 export { Tray } from "tray.slint";
 
 component Login inherits Rectangle {
@@ -17,6 +18,8 @@ component Login inherits Rectangle {
     in property <bool> busy;
     in-out property <bool> registering;
     in-out property <string> server;
+    // Was an einem neuen Benutzernamen nicht geht.
+    pure callback name-problem(string) -> string;
     callback sign-in(string, string, string, string, bool);
     background: Theme.background;
     function submit() {
@@ -63,6 +66,12 @@ component Login inherits Rectangle {
                     accepted => { password.take-focus(); }
                     init => { if root.server != "" { self.take-focus(); } }
                 }
+                if root.registering && root.name-problem(name.text) != "": Text {
+                    text: root.name-problem(name.text);
+                    color: Theme.danger;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
                 password := Field {
                     label: root.registering ? "Password, at least 8 characters" : "Password";
                     secret: true;
@@ -105,7 +114,7 @@ component Login inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Crumble " + root.version;
+    title: "Crumble " + root.version + (root.premium != "" ? " " + root.premium : "");
     icon: @image-url("icon.svg");
     preferred-width: 1000px;
     preferred-height: 680px;
@@ -119,6 +128,13 @@ export component MainWindow inherits Window {
     in-out property <string> update-text;
     // Bereit zum Neustart, sonst hat das Einspielen nicht geklappt.
     in property <bool> update-ready;
+    in property <bool> update-has-notes;
+    in property <[ReleaseNotes]> release-notes;
+    in-out property <bool> notes-open;
+    function show-notes() {
+        root.close-pages();
+        root.notes-open = true;
+    }
     // Ergebnis der letzten Suche für die Einstellungen.
     in property <string> update-note;
     in-out property <bool> checking;
@@ -131,6 +147,7 @@ export component MainWindow inherits Window {
     in property <string> login-error;
     in property <string> login-note;
     in-out property <bool> registering;
+    pure callback name-problem(string) -> string;
     // Zum Anmelden, danach der Server, an dem man angemeldet ist.
     in-out property <string> server;
     // Server, Name, Passwort, Wiederholung, neues Konto.
@@ -144,11 +161,13 @@ export component MainWindow inherits Window {
     in property <string> voice-status;
     in property <bool> speaking;
     in property <bool> muted;
+    in property <bool> output-muted;
     callback select(int);
     callback join(int);
     callback open-friend(string);
     callback leave();
     callback toggle-mute();
+    callback toggle-output();
     callback toggle-volume(string);
     callback volume(string, int);
     callback volume-done();
@@ -221,7 +240,12 @@ export component MainWindow inherits Window {
     public function keep-in-view(row: int) { chat.keep-in-view(row); }
     public function reset-chat() { chat.reset(); }
 
+    in property <Presence> presence;
+    callback pick-status(Presence);
     in-out property <bool> premium-open;
+    // "Premium", "Even more Premium" oder leer.
+    in property <string> premium;
+    callback redeem(string);
     in-out property <bool> stats-open;
     in property <[StatGroup]> stats;
     callback open-stats();
@@ -233,6 +257,7 @@ export component MainWindow inherits Window {
         root.close-settings();
         root.premium-open = false;
         root.stats-open = false;
+        root.notes-open = false;
         root.profile-open = false;
     }
     in-out property <bool> profile-open;
@@ -289,14 +314,17 @@ export component MainWindow inherits Window {
     HorizontalLayout {
         visible: root.registered;
         Sidebar {
-            width: 240px;
+            width: 256px;
             rows: root.side;
+            presence: root.presence;
+            pick-status(presence) => { root.pick-status(presence); }
             name: root.name;
             cookie: root.cookie;
             voice-channel: root.voice-channel;
             voice-status: root.voice-status;
             speaking: root.speaking;
             muted: root.muted;
+            output-muted: root.output-muted;
             select(id) => {
                 root.close-pages();
                 root.select(id);
@@ -308,6 +336,7 @@ export component MainWindow inherits Window {
             }
             leave => { root.leave(); }
             toggle-mute => { root.toggle-mute(); }
+            toggle-output => { root.toggle-output(); }
             open-settings => {
                 root.close-pages();
                 root.open-settings();
@@ -331,12 +360,12 @@ export component MainWindow inherits Window {
             loaded: root.loaded;
             status: root.status;
             notice: root.notice;
-            covered: !root.registered || root.settings-open || root.profile-open || root.stats-open || root.premium-open || root.viewer-open;
+            covered: !root.registered || root.settings-open || root.profile-open || root.stats-open || root.notes-open || root.premium-open || root.viewer-open;
         }
     }
     if root.registered && root.settings-open: SettingsPage {
-        x: 240px;
-        width: parent.width - 240px;
+        x: 256px;
+        width: parent.width - 256px;
         height: 100%;
         inputs: root.inputs;
         outputs: root.outputs;
@@ -374,13 +403,14 @@ export component MainWindow inherits Window {
         check-update => { root.check-update(); }
         show-log => { root.show-log(); }
         restart => { root.restart(); }
+        open-notes => { root.show-notes(); }
         sign-out => { root.sign-out(); }
         open-stats => { root.show-stats(); }
         open-profile => { root.show-profile(); }
     }
     if root.registered && root.profile-open: ProfilePage {
-        x: 240px;
-        width: parent.width - 240px;
+        x: 256px;
+        width: parent.width - 256px;
         height: 100%;
         name: root.name;
         online: root.online;
@@ -404,16 +434,25 @@ export component MainWindow inherits Window {
         change-password(old, new, repeated) => { root.change-password(old, new, repeated); }
     }
     if root.registered && root.stats-open: StatsPage {
-        x: 240px;
-        width: parent.width - 240px;
+        x: 256px;
+        width: parent.width - 256px;
         height: 100%;
         groups: root.stats;
         close => { root.stats-open = false; }
     }
-    if root.registered && root.premium-open: PremiumPage {
-        x: 240px;
-        width: parent.width - 240px;
+    if root.registered && root.notes-open: NotesPage {
+        x: 256px;
+        width: parent.width - 256px;
         height: 100%;
+        releases: root.release-notes;
+        close => { root.notes-open = false; }
+    }
+    if root.registered && root.premium-open: PremiumPage {
+        x: 256px;
+        width: parent.width - 256px;
+        height: 100%;
+        premium: root.premium;
+        redeem(key) => { root.redeem(key); }
         close => { root.premium-open = false; }
     }
     if !root.registered: Login {
@@ -424,6 +463,7 @@ export component MainWindow inherits Window {
         note: root.login-note;
         registering <=> root.registering;
         server <=> root.server;
+        name-problem(name) => { root.name-problem(name) }
         sign-in(server, name, password, repeated, register) => { root.sign-in(server, name, password, repeated, register); }
     }
     if root.registered && root.viewer-open: Viewer {
@@ -438,7 +478,7 @@ export component MainWindow inherits Window {
         close => { root.close-viewer(); }
     }
     if root.update-text != "": Rectangle {
-        x: (root.registered ? 240px : 0px) + (root.width - (root.registered ? 240px : 0px) - self.width) / 2;
+        x: (root.registered ? 256px : 0px) + (root.width - (root.registered ? 256px : 0px) - self.width) / 2;
         y: 7px;
         width: min(notice.preferred-width, root.width - 380px);
         height: 38px;
@@ -451,6 +491,13 @@ export component MainWindow inherits Window {
             padding-left: 14px;
             spacing: 12px;
             Text { text: root.update-text; color: Theme.text; vertical-alignment: center; overflow: elide; }
+            if root.update-has-notes && root.registered: TextButton {
+                text: "What's new";
+                clicked => {
+                    root.show-notes();
+                    if !root.update-ready { root.update-text = ""; }
+                }
+            }
             if root.update-ready: TextButton { text: "Restart"; tint: Theme.accent; clicked => { root.restart(); } }
             if !root.update-ready: IconButton { height: 30px; icon: "\u{E711}"; label: "Dismiss"; clicked => { root.update-text = ""; } }
         }

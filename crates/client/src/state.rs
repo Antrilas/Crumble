@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use protocol::look::Look;
 use protocol::{
     Channel, ChannelId, ChannelKind, ClientMessage, File, FileId, Message, MessageId, Peer, PeerId,
-    ServerMessage, clean_post,
+    ServerMessage, Status, clean_post,
 };
 
 use crate::cue::Cue;
@@ -182,8 +182,15 @@ impl State {
         self.people = people;
     }
 
-    pub fn is_online(&self, name: &str) -> bool {
-        self.peers.values().any(|p| p.name == name)
+    /// `None`, wenn jemand nicht da ist oder nur unsichtbar im Gespräch.
+    pub fn status_of(&self, name: &str) -> Option<Status> {
+        let peer = self.peers.values().find(|p| p.name == name)?;
+        Some(peer.status).filter(|s| *s != Status::Invisible)
+    }
+
+    /// Der eigene Status, `None` ohne Verbindung.
+    pub fn status(&self) -> Option<Status> {
+        Some(self.peers.get(&self.me)?.status)
     }
 
     pub fn direct(&self, name: &str) -> Option<&ChannelState> {
@@ -524,6 +531,7 @@ mod tests {
                 id: 5,
                 name: "Anna".into(),
                 voice: None,
+                status: Status::Online,
             }],
             looks: Vec::new(),
             people: vec!["Chris".into(), "Anna".into(), "ben".into()],
@@ -614,6 +622,7 @@ mod tests {
                     id,
                     name: "x".into(),
                     voice,
+                    status: Status::Online,
                 }),
             });
             state.cue(before)

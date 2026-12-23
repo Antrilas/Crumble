@@ -7,7 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use protocol::look::Look;
 use protocol::net::Error;
-use protocol::{Channel, ChannelId, ChannelKind, File, FileId, Message, MessageId, Picture};
+use protocol::{
+    Channel, ChannelId, ChannelKind, File, FileId, Message, MessageId, Picture, Status,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::access::{check_name, same};
@@ -82,6 +84,15 @@ CREATE INDEX files_by_message ON files(message);
 PRAGMA user_version = 4;
 ";
 
+/// Version 5. Der Status einer Person als Nummer aus [`Status::ALL`].
+const STATUSES: &str = "
+CREATE TABLE statuses (
+    person TEXT PRIMARY KEY,
+    status INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+PRAGMA user_version = 5;
+";
+
 /// So viel Platz dürfen alle Dateien zusammen belegen.
 pub const MAX_STORAGE: u64 = 30_000_000_000;
 pub const NO_SPACE: &str = "There is not enough storage left on the server to upload files";
@@ -106,7 +117,7 @@ impl Store {
         // Gelöschte Nachrichten auch in der Datei überschreiben.
         db.pragma_update(None, "secure_delete", true)?;
         let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let steps = [SCHEMA, LOOKS, DIRECT, FILES];
+        let steps = [SCHEMA, LOOKS, DIRECT, FILES, STATUSES];
         let version =
             transaction.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
         let missing = steps.get(version as usize..);
@@ -233,6 +244,25 @@ impl Store {
         self.db.execute(
             "INSERT OR REPLACE INTO looks (person, look) VALUES (?, ?)",
             [person, &serde_json::to_string(look)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn status(&self, person: &str) -> Result<Status, Error> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT status FROM statuses WHERE person = ?")?;
+        let number = query.query_row([person], |r| r.get::<_, u8>(0));
+        let status = number
+            .optional()?
+            .and_then(|n| Status::ALL.get(n as usize).copied());
+        Ok(status.unwrap_or_default())
+    }
+
+    pub fn set_status(&self, person: &str, status: Status) -> Result<(), Error> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO statuses (person, status) VALUES (?, ?)",
+            params![person, status as u8],
         )?;
         Ok(())
     }

@@ -75,6 +75,15 @@ component Card inherits Rectangle {
 }
 
 export component PremiumPage inherits Page {
+    in property <string> premium;
+    callback redeem(string);
+    private property <bool> tried;
+    function submit() {
+        if key.text != "" {
+            root.redeem(key.text);
+            root.tried = true;
+        }
+    }
     // Breiter als das Fenster, wenn es für drei Spalten zu schmal ist.
     private property <length> wide: max(self.width, 640px);
     private property <[Tier]> tiers: [
@@ -178,6 +187,8 @@ export component PremiumPage inherits Page {
                         color: Theme.text;
                         selection-background-color: Theme.accent;
                         accessible-label: "Premium key";
+                        accepted => { root.submit(); }
+                        edited => { root.tried = false; }
                         key-pressed(event) => {
                             if event.text == Key.Escape {
                                 root.close();
@@ -187,8 +198,12 @@ export component PremiumPage inherits Page {
                         }
                     }
                 }
-                // Tut mit Absicht nichts, es gibt keine Keys.
-                TextButton { text: "Redeem"; }
+                TextButton { text: "Redeem"; clicked => { root.submit(); } }
+            }
+            if root.tried: Text {
+                text: root.premium != "" ? "Thank you! You now have " + root.premium + "." : "This key is not valid.";
+                color: root.premium != "" ? Theme.speaking : Theme.danger;
+                horizontal-alignment: right;
             }
             HorizontalLayout {
                 spacing: 12px;

@@ -184,20 +184,20 @@ async fn attempts_count_per_visitor_behind_the_proxy() {
         );
         request_from(&server, from, &text).await
     };
-    for n in 0..11 {
+    for n in 0..51 {
         let answer = attempt(proxy, "198.51.100.1", "falsch").await;
-        assert_eq!(answer.contains("Too many"), n == 10, "{n}: {answer}");
+        assert_eq!(answer.contains("Too many"), n == 50, "{n}: {answer}");
     }
     // Andere Besucher betrifft das nicht, und Erfolge zählen nicht.
-    for _ in 0..12 {
+    for _ in 0..52 {
         let answer = attempt(proxy, "198.51.100.2", PASSWORD).await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     }
     // Wer nicht über den Proxy kommt, kann keine Adresse vortäuschen.
     let direct = "203.0.113.9".parse().unwrap();
-    for n in 0..11 {
+    for n in 0..51 {
         let answer = attempt(direct, &format!("198.51.100.{n}"), "falsch").await;
-        assert_eq!(answer.contains("Too many"), n == 10, "{n}: {answer}");
+        assert_eq!(answer.contains("Too many"), n == 50, "{n}: {answer}");
     }
 }
 

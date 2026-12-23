@@ -19,7 +19,7 @@ use bytes::{Bytes, BytesMut};
 use protocol::net::{Error, Fingerprint, peer_fingerprint, read_message, write_message};
 use protocol::{
     ChannelId, ChannelKind, ClientMessage, Login, MAX_FILES, PasswordChange, Peer, PeerId, Report,
-    ServerMessage, clean_post, closed, voice,
+    ServerMessage, Status, clean_post, closed, voice,
 };
 use quinn::{Connection, Endpoint, Incoming, RecvStream};
 use store::{Audience, Store};
@@ -35,7 +35,7 @@ const MAX_GREETING: u32 = 6;
 /// So lange darf es bis zur vollständigen Anmeldung dauern.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// So oft darf eine Adresse in dieser Zeit ein Passwort versuchen oder ein Konto anlegen.
-const MAX_ATTEMPTS: u32 = 10;
+const MAX_ATTEMPTS: u32 = 50;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 struct Member {
@@ -99,11 +99,27 @@ impl Members {
         }
     }
 
+    /// Sagt allen, die es wissen dürfen, wie es um jemanden steht. Wer gerade unsichtbar wurde,
+    /// ist für die anderen weg.
+    fn tell_peer(&self, peer: &Peer, was_visible: bool) {
+        for member in self.all.values() {
+            let message = if peer.is_visible_to(&member.peer.name) {
+                ServerMessage::Peer(peer.clone())
+            } else if was_visible {
+                ServerMessage::Left { id: peer.id }
+            } else {
+                continue;
+            };
+            let _ = member.messages.send(message);
+        }
+    }
+
     /// Nimmt jemanden auf und sagt es den anderen.
     fn join(
         &mut self,
         device: Fingerprint,
         name: String,
+        status: Status,
         connection: Connection,
         messages: UnboundedSender<ServerMessage>,
     ) -> PeerId {
@@ -128,8 +144,9 @@ impl Members {
             id,
             name,
             voice: None,
+            status,
         };
-        self.tell_all(ServerMessage::Peer(peer.clone()));
+        self.tell_peer(&peer, false);
         let member = Member {
             device,
             peer,
@@ -143,17 +160,36 @@ impl Members {
     }
 
     fn leave(&mut self, id: PeerId) {
-        if self.all.remove(&id).is_some() {
-            self.tell_all(ServerMessage::Left { id });
+        let Some(Member { peer, .. }) = self.all.remove(&id) else {
+            return;
+        };
+        for member in self.all.values() {
+            if peer.is_visible_to(&member.peer.name) {
+                let _ = member.messages.send(ServerMessage::Left { id });
+            }
         }
     }
 
     fn enter_voice(&mut self, id: PeerId, channel: Option<ChannelId>) {
         if let Some(member) = self.all.get_mut(&id) {
+            let was_visible = member.peer.is_visible();
             member.peer.voice = channel;
             member.report = Report::default();
             let peer = member.peer.clone();
-            self.tell_all(ServerMessage::Peer(peer));
+            self.tell_peer(&peer, was_visible);
+        }
+    }
+
+    /// Gilt für alle Geräte der Person.
+    fn set_status(&mut self, name: &str, status: Status) {
+        let mut changed = Vec::new();
+        for member in self.all.values_mut().filter(|m| m.peer.name == name) {
+            let was_visible = member.peer.is_visible();
+            member.peer.status = status;
+            changed.push((member.peer.clone(), was_visible));
+        }
+        for (peer, was_visible) in changed {
+            self.tell_peer(&peer, was_visible);
         }
     }
 
@@ -205,10 +241,14 @@ impl Server {
         let Some(login) = login else {
             return self.access.login(device);
         };
+        let Login { name, password, .. } = &login;
+        if login.register {
+            // Ein Tippfehler im Namen ist kein Rateversuch.
+            Access::check_new(name, password)?;
+        }
         if !self.may_try(address) {
             return Err("Too many attempts. Wait a few minutes.".into());
         }
-        let Login { name, password, .. } = &login;
         let former = match login.register {
             true => lock(&self.store).former_name(name)?,
             false => None,
@@ -216,16 +256,15 @@ impl Server {
         let name = former.as_ref().unwrap_or(name);
         if login.register && !self.access.register(device, name, password)? {
             println!("Neues Konto wartet auf Freischaltung: {}", name.trim());
+            self.succeeded(address);
             return Err(Refusal {
                 code: closed::PENDING,
                 reason: "Your account has been created and now needs to be activated".into(),
             });
         }
-        let name = self.access.sign_in(device, name, password)?;
-        if !login.register {
-            self.succeeded(address);
-        }
-        Ok(name)
+        let result = self.access.sign_in(device, name, password);
+        self.count(address, &result);
+        result
     }
 
     /// Wie [`Self::admit`] nur in einem eigenen Thread. Alle anderen Geräte und Browser der
@@ -287,6 +326,13 @@ impl Server {
             .or_insert((Instant::now(), 0));
         *count += 1;
         *count <= MAX_ATTEMPTS
+    }
+
+    /// Wer nur noch auf die Freischaltung wartet, hatte das richtige Passwort.
+    fn count<T>(&self, address: IpAddr, result: &Result<T, Refusal>) {
+        if !matches!(result, Err(refusal) if refusal.code != closed::PENDING) {
+            self.succeeded(address);
+        }
     }
 
     /// Gezählt werden sollen nur Fehlversuche.
@@ -390,10 +436,14 @@ async fn handle(incoming: Incoming, server: Arc<Server>, greeting: Greeting) -> 
     let (person, c) = (name.clone(), connection.clone());
     let id = with_store(&server, move |store, server| {
         let (channels, looks) = (store.channels(&person)?, store.looks()?);
-        let people = server.access.users()?;
+        let (people, status) = (server.access.users()?, store.status(&person)?);
         let mut members = lock(&server.members);
-        let id = members.join(device, person.clone(), c, messages);
-        let peers = members.all.values().map(|m| m.peer.clone()).collect();
+        let id = members.join(device, person.clone(), status, c, messages);
+        let peers = members.all.values().map(|m| &m.peer);
+        let peers = peers
+            .filter(|p| p.is_visible_to(&person))
+            .cloned()
+            .collect();
         let welcome = ServerMessage::Welcome {
             id,
             name: person,
@@ -517,6 +567,10 @@ fn answer(
             store.set_look(name, &look)?;
             let name = name.to_owned();
             lock(&server.members).tell_all(ServerMessage::Look { name, look });
+        }
+        ClientMessage::Status(status) => {
+            store.set_status(name, status)?;
+            lock(&server.members).set_status(name, status);
         }
         ClientMessage::Voice { channel } => {
             if let Some(channel) = channel {

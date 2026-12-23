@@ -15,6 +15,7 @@ use chrono::{DateTime, Datelike, Local};
 use claudecord_client::cue;
 use claudecord_client::klipy;
 use claudecord_client::link::{FailureKind, Server, SignedIn, sign_in};
+use claudecord_client::notes;
 use claudecord_client::session::{Event, Options, Session};
 use claudecord_client::settings::Settings;
 use claudecord_client::smilies::{self, SMILIES};
@@ -24,10 +25,12 @@ use claudecord_client::update::{self, Update};
 use claudecord_client::{AudioOptions, BadNetwork, log, markdown};
 use protocol::look::Look;
 use protocol::{
-    ChannelId, ChannelKind, ClientMessage, Login, MAX_FILES, MAX_TEXT, MIN_PASSWORD, Message,
-    PeerId, ServerMessage,
+    ChannelId, ChannelKind, ClientMessage, Login, MAX_FILES, MAX_NAME, MAX_TEXT, MIN_PASSWORD,
+    Message, PeerId, ServerMessage, Status, forbidden_in_name,
 };
-use slint::{ComponentHandle, Image, Model, ModelRc, StyledText, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, SharedString, StyledText, Timer, TimerMode, VecModel,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -41,7 +44,9 @@ use crate::preferences::Preferences;
 use crate::profile::Profile;
 use crate::single::Single;
 use crate::tray::{self, TrayIcon};
-use crate::{ChatKind, ChatRow, MainWindow, SideKind, SideRow, Smiley, dialogs};
+use crate::{
+    ChatKind, ChatRow, MainWindow, Presence, ReleaseNotes, SideKind, SideRow, Smiley, dialogs,
+};
 
 /// So oft werden Sprechanzeige und Fensterfokus geprüft, solange es nötig ist.
 const TICK: Duration = Duration::from_millis(100);
@@ -62,6 +67,8 @@ pub struct App {
     pub state: State,
     pub session: Option<Session>,
     signing_out: bool,
+    /// Voice-Channel, für den gerade die Audiogeräte starten.
+    joining: Option<ChannelId>,
     /// Fragt sofort nach einer neuen Version, und wann das zuletzt von selbst geschah.
     updates: Option<Sender<()>>,
     asked: Option<Instant>,
@@ -133,6 +140,7 @@ pub fn run(
 
     let last = Server::last(&data).map(|s| s.host().to_owned());
     ui.set_server(server.or(last).unwrap_or_default().into());
+    ui.on_name_problem(|name| name_problem(&name).into());
     ui.on_sign_in(|server, name, password, repeated, register| {
         let login = Login {
             name: name.into(),
@@ -171,12 +179,28 @@ pub fn run(
             }
         })
     });
+    ui.on_pick_status(|presence| {
+        with_app(move |app| {
+            let status = Status::ALL
+                .into_iter()
+                .find(|s| shown(Some(*s)) == presence);
+            app.send(status.map(ClientMessage::Status));
+        })
+    });
     ui.on_leave(|| with_app(|app| app.with_session(|s| s.set_voice(None))));
     ui.on_toggle_mute(|| {
         with_app(|app| {
             app.settings.mic.muted = !app.settings.mic.muted;
             app.ui.set_muted(app.settings.mic.muted);
             app.mic_changed();
+        })
+    });
+    ui.on_toggle_output(|| {
+        with_app(|app| {
+            let muted = !app.settings.output_muted;
+            app.settings.output_muted = muted;
+            app.ui.set_output_muted(muted);
+            app.with_session(|s| s.mute_output(muted));
         })
     });
     ui.on_toggle_volume(|name| {
@@ -266,6 +290,15 @@ pub fn run(
     });
 
     ui.set_version(update::VERSION.into());
+    ui.set_premium(settings.premium().into());
+    ui.on_redeem(|key| {
+        with_app(move |app| {
+            app.settings.premium_key = key.trim().into();
+            app.save_settings();
+            app.ui.set_premium(app.settings.premium().into());
+            app.show_side();
+        })
+    });
     ui.on_show_log(|| {
         if let Some(path) = log::path() {
             dialogs::reveal(&path);
@@ -287,6 +320,7 @@ pub fn run(
         state: State::default(),
         session: None,
         signing_out: false,
+        joining: None,
         updates: None,
         asked: None,
         shown: 0,
@@ -305,6 +339,8 @@ pub fn run(
         tray: TrayIcon::new(&ui),
         cookies: RefCell::default(),
     };
+    app.show_notes(notes::BUILT_IN, None);
+    app.greet_new_version();
     app.connect();
     APP.set(Some(app));
     let ask = update::watch(|update| {
@@ -343,10 +379,14 @@ impl App {
     }
 
     fn show_update(&self, update: Update) {
-        let ready = matches!(update, Update::Ready(_));
+        let ready = matches!(update, Update::Ready(..));
+        let has_notes = match &update {
+            Update::Ready(version, notes) => self.show_notes(notes, Some(version)),
+            _ => false,
+        };
         let is_news = ready || matches!(update, Update::Failed(..));
         let text = match update {
-            Update::Ready(version) => format!("Crumble {version} is ready"),
+            Update::Ready(version, _) => format!("Crumble {version} is ready"),
             Update::Failed(version, reason) => {
                 let reason = reason.trim_end_matches('.');
                 format!("Cannot install Crumble {version}: {reason}")
@@ -357,10 +397,54 @@ impl App {
         // Der Hinweis über dem Chat nur, wenn es wirklich eine neue Version gibt.
         if is_news {
             self.ui.set_update_text(text.clone().into());
+            self.ui.set_update_has_notes(has_notes);
         }
         self.ui.set_update_note(text.into());
         self.ui.set_update_ready(ready);
         self.ui.set_checking(false);
+    }
+
+    /// Füllt die Seite mit den Neuerungen. `next` ist die Version nach dem Neustart. `false`, wenn
+    /// der Text keine enthält, dann bleibt die Seite, wie sie ist.
+    fn show_notes(&self, text: &str, next: Option<&str>) -> bool {
+        let releases = notes::parse(text);
+        let releases: Vec<_> = releases
+            .iter()
+            .map(|release| {
+                let state = match release.version {
+                    update::VERSION => "Installed",
+                    version if Some(version) == next => "After the restart",
+                    _ => "",
+                };
+                let changes: Vec<SharedString> =
+                    release.changes.iter().map(|c| (*c).into()).collect();
+                ReleaseNotes {
+                    version: release.version.into(),
+                    state: state.into(),
+                    changes: ModelRc::new(VecModel::from(changes)),
+                }
+            })
+            .collect();
+        let found = !releases.is_empty();
+        if found {
+            self.ui
+                .set_release_notes(ModelRc::new(VecModel::from(releases)));
+        }
+        found
+    }
+
+    /// Weist nach einem Update einmal auf die Neuerungen hin, nicht beim allerersten Start.
+    fn greet_new_version(&mut self) {
+        if self.settings.version == update::VERSION {
+            return;
+        }
+        self.settings.version = update::VERSION.into();
+        self.save_settings();
+        if matches!(Server::load(&self.data), Ok(Some(_))) {
+            let text = format!("Crumble was updated to {}", update::VERSION);
+            self.ui.set_update_text(text.into());
+            self.ui.set_update_has_notes(true);
+        }
     }
 
     /// Startet die Sitzung, wenn dieses Gerät angemeldet ist.
@@ -373,6 +457,7 @@ impl App {
             volumes: volumes
                 .map(|(name, percent)| (name.clone(), *percent as f32 / 100.0))
                 .collect(),
+            output_muted: self.settings.output_muted,
             bad_network: BadNetwork::default(),
         };
         let session = match Server::load(&self.data) {
@@ -402,8 +487,10 @@ impl App {
         self.close_settings();
         self.ui.set_premium_open(false);
         self.ui.set_stats_open(false);
+        self.ui.set_notes_open(false);
         self.ui.set_profile_open(false);
         self.signing_out = false;
+        self.joining = None;
         Server::forget(&self.data);
         if let Some(session) = self.session.take() {
             // Wartet auf den Server, das soll das Fenster nicht aufhalten.
@@ -429,6 +516,9 @@ impl App {
             e.to_string()
         } else if login.name.trim().is_empty() || login.password.is_empty() {
             "Please enter a username and password".into()
+        } else if login.register && !name_problem(&login.name).is_empty() {
+            // Steht schon unter dem Feld.
+            return;
         } else if login.register && login.password.len() < MIN_PASSWORD {
             format!("The password needs at least {MIN_PASSWORD} characters")
         } else if login.register && login.password != repeated {
@@ -506,6 +596,7 @@ impl App {
                 if let ServerMessage::Posted { message, .. } = &message
                     && message.author != self.state.name
                     && !self.state.active
+                    && self.state.status() != Some(Status::Busy)
                 {
                     flash();
                 }
@@ -515,7 +606,8 @@ impl App {
                 if connected {
                     self.restart_transfers();
                 }
-                if let Some(cue) = self.state.cue(company) {
+                let cue = self.state.cue(company);
+                if let Some(cue) = cue.filter(|_| !self.settings.output_muted) {
                     cue::play(cue, &self.audio);
                 }
                 if new_look && self.ui.get_profile_open() {
@@ -543,6 +635,7 @@ impl App {
                     false => format!("{}. Trying again …", failure.reason).into(),
                 });
             }
+            Event::Joining(channel) => self.joining = channel,
             Event::VoiceFailed(reason) => {
                 log::write(&format!("Audio error: {reason}"));
                 self.ui.set_notice(format!("Audio error: {reason}").into());
@@ -631,13 +724,17 @@ impl App {
         }
         let (ui, state) = (&self.ui, &self.state);
         ui.set_online(state.online);
+        ui.set_presence(shown(state.status()));
         ui.set_name(state.name.as_str().into());
         ui.set_cookie(self.cookie_of(&state.name));
         let voice = state
             .channels
             .iter()
-            .find(|c| Some(c.info.id) == state.voice());
+            .find(|c| Some(c.info.id) == self.joining.or(state.voice()));
         ui.set_voice_channel(voice.map_or("", |c| &c.info.name).into());
+        if self.joining.is_some() {
+            ui.set_voice_status("Connecting…".into());
+        }
         if let Some(tray) = &mut self.tray {
             tray.show(tray::look(&self.state));
         }
@@ -696,7 +793,7 @@ impl App {
                     name: channel.info.name.as_str().into(),
                     selected: match is_text {
                         true => id == state.selected,
-                        false => Some(id) == state.voice(),
+                        false => Some(id) == self.joining.or(state.voice()),
                     },
                     unread: is_text && channel.is_unread(),
                     ..Default::default()
@@ -728,10 +825,12 @@ impl App {
                 }
             }
         }
-        side.push(SideRow {
-            kind: SideKind::Premium,
-            ..Default::default()
-        });
+        if self.settings.premium().is_empty() {
+            side.push(SideRow {
+                kind: SideKind::Premium,
+                ..Default::default()
+            });
+        }
         if !state.people.is_empty() {
             side.push(heading("Friends"));
         }
@@ -741,7 +840,7 @@ impl App {
                 kind: SideKind::Friend,
                 name: name.as_str().into(),
                 cookie: self.cookie_of(name),
-                online: state.is_online(name),
+                presence: shown(state.status_of(name)),
                 selected: chat.is_some_and(|c| c.info.id == state.selected),
                 unread: chat.is_some_and(|c| c.is_unread()),
                 ..Default::default()
@@ -909,7 +1008,7 @@ impl App {
                 self.show_stats();
             }
         }
-        if let Some(status) = status {
+        if let Some(status) = status.filter(|_| self.joining.is_none()) {
             self.ui.set_voice_status(status.into());
         }
         let before: Vec<_> = self.speaking.iter().map(|s| s.0).collect();
@@ -1040,6 +1139,30 @@ fn day_name(sent: i64, today: DateTime<Local>) -> String {
         0 => "Today".into(),
         1 => "Yesterday".into(),
         _ => day.format("%A, %-d %B %Y").to_string(),
+    }
+}
+
+fn shown(status: Option<Status>) -> Presence {
+    match status {
+        None => Presence::Offline,
+        Some(Status::Online) => Presence::Online,
+        Some(Status::Away) => Presence::Away,
+        Some(Status::Busy) => Presence::Busy,
+        Some(Status::Invisible) => Presence::Invisible,
+    }
+}
+
+/// Was an einem neuen Benutzernamen nicht geht, sonst leer.
+fn name_problem(name: &str) -> String {
+    match forbidden_in_name(name) {
+        Some(c) if c.is_control() || c.is_whitespace() => {
+            "This name contains an invisible character. Please type it by hand".into()
+        }
+        Some(c) => format!("\"{c}\" is not allowed. Use letters, digits, spaces and _ - ."),
+        None if name.trim().chars().count() > MAX_NAME => {
+            format!("The name can have at most {MAX_NAME} characters")
+        }
+        None => String::new(),
     }
 }
 

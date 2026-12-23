@@ -12,7 +12,7 @@ use look::Look;
 use serde::{Deserialize, Serialize};
 
 /// Wird beim TLS-Handshake verglichen. Bei jeder inkompatiblen Änderung erhöhen.
-pub const ALPN: &[u8] = b"claudecord/9";
+pub const ALPN: &[u8] = b"claudecord/10";
 
 pub type PeerId = u16;
 pub type ChannelId = u16;
@@ -41,6 +41,13 @@ pub mod closed {
     pub const SIGNED_OUT: u32 = 2;
     /// Das Konto gibt es, es ist aber noch nicht freigeschaltet.
     pub const PENDING: u32 = 3;
+}
+
+/// Das erste Zeichen, das in einem Benutzernamen nicht erlaubt ist. Streng, damit niemand mit
+/// unsichtbaren Zeichen einen Namen nachahmt.
+pub fn forbidden_in_name(name: &str) -> Option<char> {
+    let mut chars = name.trim().chars();
+    chars.find(|c| !c.is_alphanumeric() && !" _-.".contains(*c))
 }
 
 /// Entfernt Leerraum am Rand. `None`, wenn die Nachricht so nicht gesendet werden darf.
@@ -156,12 +163,40 @@ pub enum FileRequest {
     },
 }
 
+/// Stellt jede Person für sich selbst ein. Gespeichert ist die Nummer, Neues also nur anhängen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    #[default]
+    Online,
+    Away,
+    /// Bitte nicht stören.
+    Busy,
+    /// Für die anderen nicht da, außer im Gespräch.
+    Invisible,
+}
+
+impl Status {
+    pub const ALL: [Self; 4] = [Self::Online, Self::Away, Self::Busy, Self::Invisible];
+}
+
 /// Eine bestehende Verbindung.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Peer {
     pub id: PeerId,
     pub name: String,
     pub voice: Option<ChannelId>,
+    pub status: Status,
+}
+
+impl Peer {
+    /// Ob die anderen von dieser Verbindung wissen dürfen. Im Gespräch geht es nicht ohne.
+    pub fn is_visible(&self) -> bool {
+        self.status != Status::Invisible || self.voice.is_some()
+    }
+
+    pub fn is_visible_to(&self, name: &str) -> bool {
+        self.is_visible() || self.name == name
+    }
 }
 
 /// Messwerte eines Clients im Gespräch. Zähler laufen seit dem Beitritt.
@@ -262,11 +297,13 @@ pub enum ClientMessage {
     },
     /// Meldet zugleich alle anderen Geräte der Person ab.
     ChangePassword(PasswordChange),
+    /// Den eigenen Status ändern.
+    Status(Status),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
-    /// Erste Antwort. `peers` enthält auch den Empfänger selbst.
+    /// Erste Antwort. `peers` enthält auch den Empfänger selbst, aber keine Unsichtbaren.
     Welcome {
         id: PeerId,
         name: String,
@@ -277,8 +314,9 @@ pub enum ServerMessage {
         /// Alle, die den Server nutzen dürfen, auch der Empfänger selbst.
         people: Vec<String>,
     },
-    /// Jemand ist neu da oder hat den Voice-Channel gewechselt.
+    /// Jemand ist neu da oder hat Voice-Channel oder Status gewechselt.
     Peer(Peer),
+    /// Jemand ist weg oder jetzt unsichtbar.
     Left {
         id: PeerId,
     },

@@ -267,8 +267,8 @@ impl Server {
             return Err("Too many attempts. Wait a few minutes.".into());
         }
         let account = self.access.check_password(&login.name, &login.password);
+        self.count(from, &account);
         let account = account.map_err(|refusal| refusal.reason)?;
-        self.succeeded(from);
         let mut token = [0; 32];
         rand::fill(&mut token).map_err(|_| "No randomness available")?;
         let token = hex(&token);
@@ -361,6 +361,8 @@ async fn collect(server: &Arc<Server>) -> Result<Status, Error> {
     let mut people: Vec<_> = members
         .all
         .values()
+        // Die Seite sehen alle, sie darf Unsichtbare nicht verraten.
+        .filter(|m| m.peer.is_visible())
         .map(|m| {
             let stats = m.connection.stats();
             let path = stats.path;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audio::mic::MicSettings;
 use bytes::Bytes;
@@ -23,6 +23,8 @@ use crate::{AudioOptions, BadNetwork, Random, log, stats};
 
 /// Abstand der Messwerte für den Server in Sekunden.
 const REPORT_TICKS: u32 = 2;
+/// Ab dann steht im Protokoll, dass die Geräte lange brauchten.
+const SLOW_START: Duration = Duration::from_secs(1);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 pub struct Options {
@@ -31,6 +33,8 @@ pub struct Options {
     pub mic: MicSettings,
     /// Lautstärken anderer Personen, 1 ist unverändert.
     pub volumes: HashMap<String, f32>,
+    /// Niemanden hören, das Gespräch läuft weiter.
+    pub output_muted: bool,
     pub bad_network: BadNetwork,
 }
 
@@ -38,6 +42,8 @@ pub enum Event {
     /// Beginnt nach jedem Verbindungsaufbau mit `Welcome`.
     Message(ServerMessage),
     Offline(Failure),
+    /// Für diesen Voice-Channel starten gerade die Audiogeräte, `None`: nicht mehr.
+    Joining(Option<ChannelId>),
     /// Mikrofon oder Ausgabe funktionieren nicht, das Gespräch ist beendet.
     VoiceFailed(String),
     /// Endet die Verbindung vorher, kommt zu Dateien nichts mehr.
@@ -53,6 +59,7 @@ enum Command {
     /// Mikrofon und Ausgabe.
     Devices(Option<String>, Option<String>),
     Volume(String, f32),
+    MuteOutput(bool),
     Retry,
     Upload(u64, String, Source),
     Cancel(u64),
@@ -94,6 +101,9 @@ impl Session {
             commands: receiver,
             on_event: Box::new(on_event),
             voice: None,
+            opening: None,
+            outdated: false,
+            announced: None,
             me: 0,
             peers: HashMap::new(),
         };
@@ -129,6 +139,10 @@ impl Session {
 
     pub fn set_volume(&self, name: String, gain: f32) {
         let _ = self.commands.send(Command::Volume(name, gain));
+    }
+
+    pub fn mute_output(&self, muted: bool) {
+        let _ = self.commands.send(Command::MuteOutput(muted));
     }
 
     /// `key` kommt in den Meldungen dazu zurück.
@@ -196,6 +210,11 @@ struct Worker {
     on_event: Box<dyn Fn(Event) + Send>,
     /// Gewünschter Voice-Channel. Bleibt über Netzabbrüche hinweg bestehen.
     voice: Option<ChannelId>,
+    /// Die Audiogeräte, solange sie noch starten, und ob inzwischen andere gewählt wurden.
+    opening: Option<Opening>,
+    outdated: bool,
+    /// Was der Server dieser Verbindung zuletzt über `voice` erfahren hat.
+    announced: Option<ChannelId>,
     me: PeerId,
     peers: HashMap<PeerId, Peer>,
 }
@@ -206,7 +225,11 @@ struct Closed;
 impl Worker {
     async fn run(mut self) {
         let _ = self.stay_connected().await;
-        self.hang_up().await;
+        self.hang_up();
+        if self.opening.is_some() {
+            let result = opened(&mut self.opening).await;
+            self.audio_opened(result);
+        }
     }
 
     async fn stay_connected(&mut self) -> Result<(), Closed> {
@@ -232,7 +255,7 @@ impl Worker {
             }
             let fatal = failure.is_final();
             if fatal {
-                self.hang_up().await;
+                self.hang_up();
             }
             (self.on_event)(Event::Offline(failure));
             self.wait(if fatal { Duration::MAX } else { delay }).await?;
@@ -247,13 +270,13 @@ impl Worker {
         loop {
             tokio::select! {
                 _ = &mut timer => return Ok(()),
+                result = opened(&mut self.opening) => self.audio_opened(result),
                 command = self.commands.recv() => match command.ok_or(Closed)? {
                     Command::Retry => return Ok(()),
-                    Command::Voice(None) => self.hang_up().await,
-                    Command::Devices(input, output) => {
-                        self.change_devices(input, output).await;
-                    }
+                    Command::Voice(None) => self.hang_up(),
+                    Command::Devices(input, output) => self.change_devices(input, output),
                     Command::Volume(name, gain) => self.change_volume(name, gain),
+                    Command::MuteOutput(muted) => self.change_output(muted),
                     // Ohne Verbindung nicht möglich.
                     Command::Voice(Some(_))
                     | Command::Send(_)
@@ -314,10 +337,8 @@ impl Worker {
         self.me = *me;
         self.peers = peers.iter().map(|p| (p.id, p.clone())).collect();
         (self.on_event)(Event::Message(welcome));
-        if let Some(channel) = self.voice {
-            let channel = Some(channel);
-            let _ = outbox.send(ClientMessage::Voice { channel });
-        }
+        self.announced = None;
+        self.announce(&outbox);
 
         let (events, mut transfers) = unbounded_channel::<Event>();
         let mut uploads: HashMap<u64, AbortHandle> = HashMap::new();
@@ -340,7 +361,12 @@ impl Worker {
                         }
                         _ => {}
                     }
+                    let joined = matches!(&message, ServerMessage::Peer(p)
+                        if p.id == self.me && p.voice == self.voice && self.opening.is_none());
                     (self.on_event)(Event::Message(message));
+                    if joined {
+                        (self.on_event)(Event::Joining(None));
+                    }
                 }
                 Some(event) = transfers.recv() => {
                     if let Event::Upload(key, Step::Done(_) | Step::Failed(_)) = &event {
@@ -358,10 +384,9 @@ impl Worker {
                     Some(Command::Send(message)) => {
                         let _ = outbox.send(message);
                     }
-                    Some(Command::Devices(input, output)) => {
-                        self.change_devices(input, output).await;
-                    }
+                    Some(Command::Devices(input, output)) => self.change_devices(input, output),
                     Some(Command::Volume(name, gain)) => self.change_volume(name, gain),
+                    Some(Command::MuteOutput(muted)) => self.change_output(muted),
                     Some(Command::Upload(key, name, source)) => {
                         let (c, shared) = (connection.clone(), self.shared.clone());
                         let events = events.clone();
@@ -407,22 +432,16 @@ impl Worker {
                         });
                     }
                     Some(Command::Voice(channel)) => {
-                        let channel = match channel {
-                            Some(_) if self.pick_up().await => channel,
-                            _ => {
-                                self.hang_up().await;
-                                None
-                            }
-                        };
-                        self.voice = channel;
-                        let _ = outbox.send(ClientMessage::Voice { channel });
+                        self.choose_voice(channel);
+                        self.announce(&outbox);
                     }
                 },
+                result = opened(&mut self.opening) => {
+                    self.audio_opened(result);
+                    self.announce(&outbox);
+                }
                 _ = check.tick() => {
-                    if self.voice.is_some() && !self.revive().await {
-                        self.voice = None;
-                        let _ = outbox.send(ClientMessage::Voice { channel: None });
-                    }
+                    self.revive();
                     ticks += 1;
                     while tasks.try_join_next().is_some() {}
                     if ticks.is_multiple_of(REPORT_TICKS)
@@ -437,7 +456,10 @@ impl Worker {
 
     fn update_speakers(&self) {
         let channel = self.peers.get(&self.me).and_then(|p| p.voice);
-        let volume = |p: &Peer| *self.options.volumes.get(&p.name).unwrap_or(&1.0);
+        let volume = |p: &Peer| match self.options.output_muted {
+            true => 0.0,
+            false => *self.options.volumes.get(&p.name).unwrap_or(&1.0),
+        };
         let speakers: Vec<_> = self
             .peers
             .values()
@@ -449,74 +471,148 @@ impl Worker {
         }
     }
 
+    fn change_output(&mut self, muted: bool) {
+        self.options.output_muted = muted;
+        self.update_speakers();
+    }
+
     fn change_volume(&mut self, name: String, gain: f32) {
         self.options.volumes.insert(name, gain);
         self.update_speakers();
     }
 
-    /// Im Gespräch entsteht dabei eine kurze Pause. Scheitert der Neustart, räumt die
-    /// regelmäßige Prüfung auf.
-    async fn change_devices(&mut self, input: Option<String>, output: Option<String>) {
+    /// Im Gespräch entsteht dabei eine kurze Pause.
+    fn change_devices(&mut self, input: Option<String>, output: Option<String>) {
         (self.options.audio.input, self.options.audio.output) = (input, output);
-        if lock(&self.shared.call).is_some() {
-            self.restart_audio().await;
+        if self.opening.is_some() {
+            self.outdated = true;
+        } else if lock(&self.shared.call).is_some() {
+            self.open_audio();
         }
     }
 
-    /// Öffnet Mikrofon und Ausgabe, falls noch nicht geschehen. `false`, wenn das nicht geht.
-    async fn pick_up(&mut self) -> bool {
-        if lock(&self.shared.call).is_some() {
-            return true;
+    /// Betreten, wechseln oder verlassen.
+    fn choose_voice(&mut self, channel: Option<ChannelId>) {
+        if channel.is_none() {
+            return self.hang_up();
         }
+        self.voice = channel;
+        if self.opening.is_some() {
+            (self.on_event)(Event::Joining(channel));
+        } else if lock(&self.shared.call).is_none() {
+            self.open_audio();
+        }
+    }
+
+    /// Sagt dem Server, in welchem Voice-Channel man ist. Während die Geräte starten, erfährt
+    /// er nur vom Verlassen: Vorher könnte man niemanden hören.
+    fn announce(&mut self, outbox: &UnboundedSender<ClientMessage>) {
+        let ready = self.opening.is_none() || self.voice.is_none();
+        if ready && self.voice != self.announced {
+            self.announced = self.voice;
+            let channel = self.voice;
+            let _ = outbox.send(ClientMessage::Voice { channel });
+        }
+    }
+
+    /// Öffnet Mikrofon und Ausgabe im Hintergrund, ein laufendes Gespräch endet dabei. Ein
+    /// schlafendes Funk-Headset kann mehrere Sekunden brauchen, der Chat läuft solange weiter.
+    fn open_audio(&mut self) {
+        let old = lock(&self.shared.call).take();
         let audio = self.options.audio.clone();
         let line = self.shared.line.clone();
         let mic = self.shared.mic.clone();
-        let call = tokio::task::spawn_blocking(move || Call::start(&audio, line, mic)).await;
-        match call {
-            Ok(Ok(call)) => {
+        self.outdated = false;
+        self.opening = Some(tokio::task::spawn_blocking(move || {
+            if let Some(old) = old {
+                let _ = old.stop();
+            }
+            // Zum Ausprobieren, nie in der ausgelieferten App.
+            if cfg!(debug_assertions)
+                && let Ok(ms) = std::env::var("CRUMBLE_SLOW_AUDIO")
+            {
+                std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+            }
+            let start = Instant::now();
+            let call = Call::start(&audio, line, mic).map_err(|e| e.to_string());
+            if start.elapsed() > SLOW_START {
+                let seconds = start.elapsed().as_secs_f32();
+                log::write(&format!("The audio devices took {seconds:.1} s to start"));
+            }
+            call
+        }));
+        (self.on_event)(Event::Joining(self.voice));
+    }
+
+    /// Die Geräte sind bereit oder nicht zu öffnen. Danach steht in `voice`, was der Server
+    /// wissen soll.
+    fn audio_opened(&mut self, result: Result<Call, String>) {
+        if self.voice.is_none() {
+            // Inzwischen wieder verlassen.
+            if let Ok(call) = result {
+                stop_audio(call);
+            }
+            return;
+        }
+        if self.outdated {
+            *lock(&self.shared.call) = result.ok();
+            return self.open_audio();
+        }
+        match result {
+            Ok(call) => {
                 *lock(&self.shared.call) = Some(call);
-                true
+                self.update_speakers();
+                // Sonst folgt es, sobald der Server den Beitritt bestätigt.
+                if self.announced == self.voice {
+                    (self.on_event)(Event::Joining(None));
+                }
             }
-            Ok(Err(e)) => {
-                (self.on_event)(Event::VoiceFailed(e.to_string()));
-                false
-            }
-            Err(e) => {
-                (self.on_event)(Event::VoiceFailed(e.to_string()));
-                false
+            Err(reason) => {
+                self.voice = None;
+                (self.on_event)(Event::VoiceFailed(reason));
+                (self.on_event)(Event::Joining(None));
             }
         }
     }
 
     /// Startet die Audiogeräte neu, wenn eines verschwunden ist, etwa beim Umstecken.
-    async fn revive(&mut self) -> bool {
+    fn revive(&mut self) {
         let running = lock(&self.shared.call)
             .as_ref()
             .is_some_and(|c| c.engine().is_running());
-        if running {
-            return true;
+        if self.voice.is_some() && self.opening.is_none() && !running {
+            self.open_audio();
         }
-        self.restart_audio().await
     }
 
-    async fn restart_audio(&mut self) -> bool {
-        self.stop_audio().await;
-        let started = self.pick_up().await;
-        self.update_speakers();
-        started
-    }
-
-    async fn hang_up(&mut self) {
+    /// Werden die Geräte gerade geöffnet, räumt `audio_opened` sie danach weg.
+    fn hang_up(&mut self) {
         self.voice = None;
-        self.stop_audio().await;
-    }
-
-    async fn stop_audio(&mut self) {
         let call = lock(&self.shared.call).take();
         if let Some(call) = call {
-            let _ = tokio::task::spawn_blocking(move || call.stop()).await;
+            stop_audio(call);
         }
+        (self.on_event)(Event::Joining(None));
     }
+}
+
+/// Läuft im Hintergrund zu Ende.
+fn stop_audio(call: Call) {
+    tokio::task::spawn_blocking(move || {
+        let _ = call.stop();
+    });
+}
+
+type Opening = tokio::task::JoinHandle<Result<Call, String>>;
+
+/// Wartet auf die Geräte, ohne `opening` ewig.
+async fn opened(opening: &mut Option<Opening>) -> Result<Call, String> {
+    let Some(task) = opening else {
+        return std::future::pending().await;
+    };
+    let result = task.await;
+    *opening = None;
+    result.unwrap_or_else(|e| Err(e.to_string()))
 }
 
 async fn read_voice(connection: Connection, shared: Arc<Shared>, bad: BadNetwork) {

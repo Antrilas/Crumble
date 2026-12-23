@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use argon2::Argon2;
 use aws_lc_rs::{constant_time, digest, rand};
 use protocol::net::{Error, Fingerprint};
-use protocol::{MAX_NAME, MAX_PASSWORD, MIN_PASSWORD, closed};
+use protocol::{MAX_NAME, MAX_PASSWORD, MIN_PASSWORD, closed, forbidden_in_name};
 use serde::{Deserialize, Serialize};
 
 /// So viele Konten dürfen höchstens auf Freischaltung warten. Begrenzt Unfug von Fremden.
@@ -146,6 +146,12 @@ impl Access {
             return Err("Your account is blocked".into());
         }
         Ok(account)
+    }
+
+    /// Was an einem neuen Konto schon ohne Blick auf die anderen nicht geht.
+    pub fn check_new(name: &str, password: &str) -> Result<(), Error> {
+        check_user_name(name)?;
+        check_new_password(password)
     }
 
     /// Legt ein Konto an, das noch freigeschaltet werden muss. Sofort frei ist es nur für die
@@ -378,13 +384,10 @@ fn check_new_password(password: &str) -> Result<(), Error> {
     }
 }
 
-/// Strenger als [`check_name`], damit niemand mit unsichtbaren Zeichen einen Namen nachahmt.
+/// Strenger als [`check_name`].
 fn check_user_name(name: &str) -> Result<&str, Error> {
     let name = check_name(name)?;
-    if !name
-        .chars()
-        .all(|c| c.is_alphanumeric() || " _-.".contains(c))
-    {
+    if forbidden_in_name(name).is_some() {
         return Err("Usernames may only contain letters, digits, spaces and _ - .".into());
     }
     Ok(name)

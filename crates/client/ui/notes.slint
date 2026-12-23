@@ -1,0 +1,47 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Page } from "theme.slint";
+
+export struct ReleaseNotes {
+    version: string,
+    // "Installed", "After the restart" oder leer.
+    state: string,
+    changes: [string],
+}
+
+export component NotesPage inherits Page {
+    in property <[ReleaseNotes]> releases;
+    title: "What's new";
+    ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: min(root.width, 640px);
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+            for release in root.releases: Rectangle {
+                background: Theme.panel;
+                border-radius: 14px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 9px;
+                    HorizontalLayout {
+                        Text {
+                            text: "Crumble " + release.version;
+                            color: Theme.cookie;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: release.state; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    }
+                    for change in release.changes: HorizontalLayout {
+                        spacing: 9px;
+                        Text { text: "•"; color: Theme.dim; }
+                        Text { text: change; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+    }
+}

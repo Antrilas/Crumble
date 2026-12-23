@@ -156,7 +156,7 @@ pub fn open() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{Channel, ChannelKind, Peer, ServerMessage};
+    use protocol::{Channel, ChannelKind, Peer, ServerMessage, Status};
 
     #[test]
     fn icon_follows_voice_and_unread() {
@@ -164,6 +164,7 @@ mod tests {
             id,
             name: name.into(),
             voice,
+            status: Status::Online,
         };
         let channel = |id, kind, latest| Channel {
             id,

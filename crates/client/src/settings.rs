@@ -20,6 +20,13 @@ pub struct Settings {
     pub mic: MicSettings,
     /// Lautstärke anderer Personen in Prozent, soweit nicht 100.
     pub volumes: BTreeMap<String, u16>,
+    /// Diese Version lief zuletzt. Ist die App neuer, weist sie auf die Neuerungen hin.
+    pub version: String,
+    /// Zuletzt eingegebener Key der Premium-Seite, auch ein falscher.
+    pub premium_key: String,
+    /// Wie beim Mikrofon nur bis zum Beenden, sonst wundert man sich beim nächsten Start.
+    #[serde(skip)]
+    pub output_muted: bool,
 }
 
 impl Settings {
@@ -35,6 +42,15 @@ impl Settings {
         let new = data.join("crumble_settings.new");
         fs::write(&new, serde_json::to_vec_pretty(self)?)?;
         Ok(fs::rename(new, data.join(FILE))?)
+    }
+
+    /// Titel zum Key, leer ohne gültigen. Ein Scherz, darum stehen die Keys offen im Quelltext.
+    pub fn premium(&self) -> &'static str {
+        match self.premium_key.as_str() {
+            "google" => "Premium",
+            "asdf1234" => "Even more Premium",
+            _ => "",
+        }
     }
 
     pub fn volume(&self, name: &str) -> u16 {
@@ -69,6 +85,9 @@ mod tests {
         };
         settings.set_volume("Ben", 150);
         settings.set_volume("Anna", 100);
+        assert_eq!(settings.premium(), "");
+        settings.premium_key = "asdf1234".into();
+        assert_eq!(settings.premium(), "Even more Premium");
         settings.save(&dir).unwrap();
         settings.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), settings);

@@ -11,6 +11,7 @@ pub mod link;
 pub mod log;
 pub mod loopback;
 pub mod markdown;
+pub mod notes;
 pub mod session;
 pub mod settings;
 pub mod smilies;

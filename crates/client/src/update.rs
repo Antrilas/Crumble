@@ -21,10 +21,11 @@ const INTERVAL: Duration = Duration::from_secs(5 * 60);
 const RETRY: Duration = Duration::from_secs(6 * 60 * 60);
 /// Schützt vor unsinnigen Antworten.
 const MAX_SIZE: usize = 100 << 20;
+const MAX_NOTES: usize = 256 << 10;
 
 pub enum Update {
-    /// Nach einem Neustart läuft diese Version.
-    Ready(String),
+    /// Nach einem Neustart läuft diese Version. Dazu die Neuerungen, leer ohne Angaben.
+    Ready(String, String),
     /// Version und Grund, warum sie sich nicht einspielen ließ.
     Failed(String, String),
     /// Es gibt nichts Neueres.
@@ -61,7 +62,7 @@ pub fn watch(on_update: impl Fn(Update) + Send + 'static) -> Sender<()> {
                 Ok(Some((version, hash))) => match install(&exe, &hash) {
                     Ok(()) => {
                         log::write(&format!("Update {version} is ready, restart to use it"));
-                        return on_update(Update::Ready(version));
+                        return on_update(Update::Ready(version, notes()));
                     }
                     Err(e) => {
                         log::write(&format!("Update {version} failed: {e}"));
@@ -112,6 +113,16 @@ fn newer() -> Result<Option<(String, String)>, Error> {
     };
     let is_newer = number(version).ok_or("Unknown version")? > number(VERSION).unwrap_or_default();
     Ok(is_newer.then(|| (version.to_owned(), hash.to_lowercase())))
+}
+
+/// Fehlen sie, zeigt die neue Version sie nach dem Neustart.
+fn notes() -> String {
+    let text = web::get(&address("notes.md"), MAX_NOTES);
+    let text = text.and_then(|data| Ok(String::from_utf8(data)?));
+    text.unwrap_or_else(|e| {
+        log::write(&format!("No update notes: {e}"));
+        String::new()
+    })
 }
 
 fn number(version: &str) -> Option<[u32; 3]> {
