@@ -35,7 +35,7 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 
 **Voice**
 - Mehrere Voice-Channels, Beitritt per Klick
-- Mikrofon und Ausgabe getrennt stummschalten (ohne Ausgabe schweigen auch die Töne), Lautstärkeregler pro Person, Sprechanzeige
+- Mikrofon und Ausgabe getrennt stummschalten (ohne Ausgabe schweigen auch die Töne), im Voice-Channel sehen alle beides als Symbol, Lautstärkeregler pro Person, Sprechanzeige
 - Mikrofon und Ausgabe starten beim Beitreten im Hintergrund, solange steht dort „Connecting…“ (`open_audio` in `session.rs`). Langsames Headset nachstellen: `CRUMBLE_SLOW_AUDIO=5000` (nur Debug-Build)
 - Töne beim Beitreten und Verlassen, bei einem selbst und bei anderen im selben Channel (`cue.rs`)
 - Push-to-Talk oder automatische Spracherkennung
@@ -49,7 +49,7 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 
 ## Aussehen
 
-Vom Nutzer gewählt (Entwurf "Blue monster"): kräftig blaue Leiste, dunkler Chat, runde Formen, Keks-Akzente, Kekse als Profilbilder. Jeder baut seinen auf der Profilseite selbst: 18 Teigfarben, 5 Formen, bis zu 3 von 15 Toppings in eigener Farbe (`cookie.rs`, Nummern in `look.rs`). Neues dort nur hinten anfügen. Eigene Motive, nie die Originalfigur. Farben in `theme.slint` und `status.html`.
+Vom Nutzer gewählt (Entwurf "Blue monster"): kräftig blaue Leiste, dunkler Chat, runde Formen, Keks-Akzente, Kekse als Profilbilder. Jeder baut seinen auf der Profilseite selbst: 18 Teigfarben, 5 Formen, bis zu 3 von 24 Toppings in eigener Farbe, davon 9 im Stil von Paint gekritzelt (Vorlage des Nutzers), eines davon ist nur für eine Person wählbar (`may_pick` in `look.rs`, prüft auch der Server), (`cookie.rs`, Nummern in `look.rs`). Neues dort nur hinten anfügen. Eigene Motive, nie die Originalfigur. Farben in `theme.slint` und `status.html`.
 
 ## Technik (vorgeschlagen, vom Nutzer nicht im Einzelnen bestätigt)
 

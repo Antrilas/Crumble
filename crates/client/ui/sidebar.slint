@@ -12,6 +12,9 @@ export struct SideRow {
     unread: bool,
     cookie: image,
     speaking: bool,
+    // Member: Mikrofon oder Ausgabe aus.
+    muted: bool,
+    output-muted: bool,
     // Friend: ob und wie jemand da ist.
     presence: Presence,
     // Member: Lautstärke ist einstellbar.
@@ -53,6 +56,20 @@ component Entry inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
+        }
+        if root.item.muted: Icon {
+            text: "\u{EC54}";
+            font-size: 13px;
+            color: Theme.side-danger;
+            accessible-role: image;
+            accessible-label: root.item.name + " is muted";
+        }
+        if root.item.output-muted: Icon {
+            text: "\u{E74F}";
+            font-size: 13px;
+            color: Theme.side-danger;
+            accessible-role: image;
+            accessible-label: root.item.name + " turned the sound off";
         }
         if root.item.percent != 100: Text {
             text: root.item.percent + " %";

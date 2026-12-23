@@ -109,7 +109,7 @@ component ColorLine inherits HorizontalLayout {
     callback picked <=> swatches.picked;
     spacing: 8px;
     Text {
-        width: 88px;
+        width: 84px;
         text: root.label;
         color: Theme.dim;
         font-size: 12px;
@@ -228,9 +228,9 @@ export component ProfilePage inherits Page {
                 HorizontalLayout {
                     padding: 10px;
                     padding-left: 14px;
-                    spacing: 12px;
+                    spacing: 8px;
                     Image { width: 44px; source: row.image; image-fit: contain; accessible-role: none; }
-                    Text { width: 70px; text: row.name; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+                    Text { width: 82px; text: row.name; color: Theme.text; font-weight: 600; vertical-alignment: center; }
                     VerticalLayout {
                         alignment: center;
                         spacing: 4px;

@@ -19,7 +19,7 @@ use bytes::{Bytes, BytesMut};
 use protocol::net::{Error, Fingerprint, peer_fingerprint, read_message, write_message};
 use protocol::{
     ChannelId, ChannelKind, ClientMessage, Login, MAX_FILES, PasswordChange, Peer, PeerId, Report,
-    ServerMessage, Status, clean_post, closed, voice,
+    ServerMessage, Silence, Status, clean_post, closed, voice,
 };
 use quinn::{Connection, Endpoint, Incoming, RecvStream};
 use store::{Audience, Store};
@@ -145,6 +145,7 @@ impl Members {
             name,
             voice: None,
             status,
+            silence: Silence::default(),
         };
         self.tell_peer(&peer, false);
         let member = Member {
@@ -177,6 +178,19 @@ impl Members {
             member.report = Report::default();
             let peer = member.peer.clone();
             self.tell_peer(&peer, was_visible);
+        }
+    }
+
+    /// Außerhalb eines Voice-Channels geht es niemanden an, beim Betreten erfahren es alle.
+    fn set_silence(&mut self, id: PeerId, silence: Silence) {
+        let Some(member) = self.all.get_mut(&id) else {
+            return;
+        };
+        let changed = member.peer.silence != silence;
+        member.peer.silence = silence;
+        if changed && member.peer.voice.is_some() {
+            let peer = member.peer.clone();
+            self.tell_peer(&peer, true);
         }
     }
 
@@ -561,13 +575,14 @@ fn answer(
         ClientMessage::Hello { .. } => return Err("Already signed in".into()),
         ClientMessage::ChangePassword(_) => unreachable!("siehe requests"),
         ClientMessage::Look(look) => {
-            if !look.is_valid() {
+            if !look.is_valid() || !look.may_belong_to(name) {
                 return Err("This cookie does not exist".into());
             }
             store.set_look(name, &look)?;
             let name = name.to_owned();
             lock(&server.members).tell_all(ServerMessage::Look { name, look });
         }
+        ClientMessage::Silence(silence) => lock(&server.members).set_silence(id, silence),
         ClientMessage::Status(status) => {
             store.set_status(name, status)?;
             lock(&server.members).set_status(name, status);

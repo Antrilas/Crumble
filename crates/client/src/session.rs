@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use audio::mic::MicSettings;
 use bytes::Bytes;
 use protocol::net::{Error, read_message, write_message};
-use protocol::{ChannelId, ClientMessage, File, FileId, Peer, PeerId, ServerMessage};
+use protocol::{ChannelId, ClientMessage, File, FileId, Peer, PeerId, ServerMessage, Silence};
 use quinn::Connection;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{AbortHandle, JoinSet};
@@ -338,6 +338,11 @@ impl Worker {
         self.peers = peers.iter().map(|p| (p.id, p.clone())).collect();
         (self.on_event)(Event::Message(welcome));
         self.announced = None;
+        // Vor dem Beitritt, damit die anderen es von Anfang an richtig sehen.
+        let _ = outbox.send(ClientMessage::Silence(Silence {
+            microphone: lock(&self.shared.mic).muted,
+            output: self.options.output_muted,
+        }));
         self.announce(&outbox);
 
         let (events, mut transfers) = unbounded_channel::<Event>();

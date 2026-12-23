@@ -26,7 +26,7 @@ use claudecord_client::{AudioOptions, BadNetwork, log, markdown};
 use protocol::look::Look;
 use protocol::{
     ChannelId, ChannelKind, ClientMessage, Login, MAX_FILES, MAX_NAME, MAX_TEXT, MIN_PASSWORD,
-    Message, PeerId, ServerMessage, Status, forbidden_in_name,
+    Message, PeerId, ServerMessage, Silence, Status, forbidden_in_name,
 };
 use slint::{
     ComponentHandle, Image, Model, ModelRc, SharedString, StyledText, Timer, TimerMode, VecModel,
@@ -193,6 +193,7 @@ pub fn run(
             app.settings.mic.muted = !app.settings.mic.muted;
             app.ui.set_muted(app.settings.mic.muted);
             app.mic_changed();
+            app.tell_silence();
         })
     });
     ui.on_toggle_output(|| {
@@ -201,6 +202,7 @@ pub fn run(
             app.settings.output_muted = muted;
             app.ui.set_output_muted(muted);
             app.with_session(|s| s.mute_output(muted));
+            app.tell_silence();
         })
     });
     ui.on_toggle_volume(|name| {
@@ -557,6 +559,14 @@ impl App {
         }
     }
 
+    /// Ohne Verbindung holt die Sitzung es beim nächsten Verbinden nach.
+    fn tell_silence(&self) {
+        self.send(Some(ClientMessage::Silence(Silence {
+            microphone: self.settings.mic.muted,
+            output: self.settings.output_muted,
+        })));
+    }
+
     pub fn with_session(&self, work: impl FnOnce(&Session)) {
         if let Some(session) = &self.session {
             work(session);
@@ -806,6 +816,8 @@ impl App {
                         name: p.name.as_str().into(),
                         cookie: self.cookie_of(&p.name),
                         speaking: self.is_speaking(p.id),
+                        muted: p.silence.microphone,
+                        output_muted: p.silence.output,
                         selected: adjustable && p.name == self.adjusting,
                         adjustable,
                         percent: match adjustable {

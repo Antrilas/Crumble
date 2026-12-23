@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::{Client, LOCAL, TestServer, copy};
 use protocol::net::{SERVER_NAME, client_config};
 use protocol::voice::Voice;
-use protocol::{ClientMessage, Peer, PeerId, ServerMessage, Status, identity};
+use protocol::{ClientMessage, Peer, PeerId, ServerMessage, Silence, Status, identity};
 use quinn::Endpoint;
 use tokio::time::timeout;
 
@@ -69,6 +69,7 @@ async fn voice_reaches_only_the_others_in_the_channel() {
         name: "Ben".into(),
         voice: None,
         status: Status::Online,
+        silence: Default::default(),
     };
     while anna.next().await != ServerMessage::Peer(gone.clone()) {}
     anna.speak(43);
@@ -104,6 +105,7 @@ async fn reconnecting_device_replaces_old_connection() {
             name: "Ben".into(),
             voice: None,
             status: Status::Online,
+            silence: Default::default(),
         })
     };
     assert_eq!(anna.next().await, here(&old));
@@ -127,6 +129,7 @@ async fn invisible_people_show_up_only_in_voice() {
             name,
             voice,
             status,
+            silence: Default::default(),
         })
     };
     assert_eq!(anna.next().await, peer(ben.id, None, Status::Online));
@@ -152,4 +155,27 @@ async fn invisible_people_show_up_only_in_voice() {
     assert_eq!(own.status, Status::Invisible);
     ben.send(ClientMessage::Status(Status::Online)).await;
     assert_eq!(anna.next().await, peer(ben.id, None, Status::Online));
+}
+
+#[tokio::test]
+async fn silence_shows_only_in_voice() {
+    let server = TestServer::start();
+    let mut anna = server.join("Anna").await;
+    let mut ben = server.join("Ben").await;
+    assert!(matches!(anna.next().await, ServerMessage::Peer(p) if p.id == ben.id));
+    let muted = Silence {
+        microphone: true,
+        output: false,
+    };
+    // Vor dem Beitritt erfährt es niemand, danach sofort.
+    ben.send(ClientMessage::Silence(muted)).await;
+    ben.enter_voice(2).await;
+    let shown = |message, voice, silence| matches!(message, ServerMessage::Peer(p) if p.voice == voice && p.silence == silence);
+    assert!(shown(anna.next().await, Some(2), muted));
+    let silent = Silence {
+        output: true,
+        ..muted
+    };
+    ben.send(ClientMessage::Silence(silent)).await;
+    assert!(shown(anna.next().await, Some(2), silent));
 }

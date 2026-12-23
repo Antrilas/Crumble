@@ -532,6 +532,7 @@ mod tests {
                 name: "Anna".into(),
                 voice: None,
                 status: Status::Online,
+                silence: Default::default(),
             }],
             looks: Vec::new(),
             people: vec!["Chris".into(), "Anna".into(), "ben".into()],
@@ -623,6 +624,7 @@ mod tests {
                     name: "x".into(),
                     voice,
                     status: Status::Online,
+                    silence: Default::default(),
                 }),
             });
             state.cue(before)

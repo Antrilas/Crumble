@@ -4,7 +4,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::rc::Rc;
 
 use claudecord_client::cookie::{self, DOUGH_COLORS, TOPPING_COLORS};
-use protocol::look::{COLORS, DOUGHS, Look, MAX_TOPPINGS, SHAPES, TOPPINGS, Topping};
+use protocol::look::{COLORS, DOUGHS, Look, MAX_TOPPINGS, SHAPES, TOPPINGS, Topping, may_pick};
 use protocol::{ClientMessage, MIN_PASSWORD, PasswordChange};
 use slint::{Color, Image, ModelRc, VecModel};
 
@@ -33,25 +33,28 @@ pub fn connect(ui: &MainWindow) -> Profile {
             app.ui.set_profile_open(true);
         })
     });
-    ui.on_pick_dough(|i| change(move |look| look.dough = i as u8));
-    ui.on_pick_shape(|i| change(move |look| look.shape = i as u8));
+    ui.on_pick_dough(|i| change(move |look, _| look.dough = i as u8));
+    ui.on_pick_shape(|i| change(move |look, _| look.shape = i as u8));
     ui.on_toggle_topping(|i| {
-        change(move |look| {
+        change(move |look, name| {
+            let Some(kind) = toppings_for(name).nth(i as usize) else {
+                return;
+            };
             let before = look.toppings.len();
-            look.toppings.retain(|t| t.kind != i as u8);
+            look.toppings.retain(|t| t.kind != kind);
             if look.toppings.len() == before && before < MAX_TOPPINGS {
-                look.toppings.push(cookie::topping(i as u8));
+                look.toppings.push(cookie::topping(kind));
             }
         })
     });
     ui.on_pick_topping_color(|kind, slot, color| {
-        change(move |look| {
+        change(move |look, _| {
             if let Some(t) = look.toppings.iter_mut().find(|t| t.kind == kind as u8) {
                 t.colors[slot as usize] = color as u8;
             }
         })
     });
-    ui.on_surprise(|| change(|look| *look = random_look()));
+    ui.on_surprise(|| change(|look, name| *look = random_look(name)));
     ui.on_change_password(|old, new, repeated| {
         with_app(move |app| {
             let problem = if old.is_empty() || new.is_empty() {
@@ -78,14 +81,14 @@ pub fn connect(ui: &MainWindow) -> Profile {
 }
 
 /// Ändert den eigenen Keks und zeigt ihn sofort. Die anderen sehen ihn über den Server.
-fn change(work: impl FnOnce(&mut Look) + 'static) {
+fn change(work: impl FnOnce(&mut Look, &str) + 'static) {
     with_app(|app| {
         if !app.state.online {
             return;
         }
         let name = app.state.name.clone();
         let mut look = app.look_of(&name);
-        work(&mut look);
+        work(&mut look, &name);
         app.state.looks.insert(name, look.clone());
         app.send([ClientMessage::Look(look)]);
         app.show_follow();
@@ -129,7 +132,7 @@ impl App {
         });
         sync(&self.profile.shapes, shapes.collect());
         let full = look.toppings.len() == MAX_TOPPINGS;
-        let toppings = (0..TOPPINGS as u8).map(|kind| {
+        let toppings = toppings_for(&self.state.name).map(|kind| {
             let chosen = look.toppings.iter().find(|t| t.kind == kind);
             CookieTile {
                 name: cookie::topping_name(kind).into(),
@@ -172,12 +175,17 @@ fn palette(colors: &[u32]) -> ModelRc<Color> {
     ModelRc::new(VecModel::from_iter(colors))
 }
 
-fn random_look() -> Look {
+/// In der Reihenfolge der Kacheln.
+fn toppings_for(name: &str) -> impl Iterator<Item = u8> {
+    (0..TOPPINGS as u8).filter(move |kind| may_pick(*kind, name))
+}
+
+fn random_look(name: &str) -> Look {
     let below = |n: usize| (RandomState::new().build_hasher().finish() % n as u64) as u8;
     let mut toppings: Vec<Topping> = Vec::new();
     for _ in 0..=below(MAX_TOPPINGS) {
         let kind = below(TOPPINGS);
-        if toppings.iter().all(|t| t.kind != kind) {
+        if may_pick(kind, name) && toppings.iter().all(|t| t.kind != kind) {
             let first = below(COLORS);
             // Nie zweimal dieselbe Farbe.
             let second = (first + 1 + below(COLORS - 1)) % COLORS as u8;
@@ -211,6 +219,11 @@ mod tests {
                 assert_eq!(image(&look).size().width, 64, "{look:?}");
             }
         }
-        assert!((0..50).all(|_| random_look().is_valid()));
+        let looks: Vec<_> = (0..200).map(|_| random_look("Anna")).collect();
+        assert!(
+            looks
+                .iter()
+                .all(|l| l.is_valid() && l.may_belong_to("Anna"))
+        );
     }
 }

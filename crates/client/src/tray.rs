@@ -165,6 +165,7 @@ mod tests {
             name: name.into(),
             voice,
             status: Status::Online,
+            silence: Default::default(),
         };
         let channel = |id, kind, latest| Channel {
             id,

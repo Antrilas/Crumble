@@ -12,7 +12,7 @@ use look::Look;
 use serde::{Deserialize, Serialize};
 
 /// Wird beim TLS-Handshake verglichen. Bei jeder inkompatiblen Änderung erhöhen.
-pub const ALPN: &[u8] = b"claudecord/10";
+pub const ALPN: &[u8] = b"claudecord/11";
 
 pub type PeerId = u16;
 pub type ChannelId = u16;
@@ -179,6 +179,13 @@ impl Status {
     pub const ALL: [Self; 4] = [Self::Online, Self::Away, Self::Busy, Self::Invisible];
 }
 
+/// Was jemand an diesem Gerät abgeschaltet hat. Die anderen sehen es im Voice-Channel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Silence {
+    pub microphone: bool,
+    pub output: bool,
+}
+
 /// Eine bestehende Verbindung.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Peer {
@@ -186,6 +193,7 @@ pub struct Peer {
     pub name: String,
     pub voice: Option<ChannelId>,
     pub status: Status,
+    pub silence: Silence,
 }
 
 impl Peer {
@@ -299,6 +307,8 @@ pub enum ClientMessage {
     ChangePassword(PasswordChange),
     /// Den eigenen Status ändern.
     Status(Status),
+    /// Mikrofon oder Ausgabe ab- oder angeschaltet. Gilt nur für diese Verbindung.
+    Silence(Silence),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
