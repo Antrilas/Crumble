@@ -1,0 +1,17 @@
+[package]
+name = "audio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+opusic-c.workspace = true
+rtrb.workspace = true
+serde.workspace = true
+sonora.workspace = true
+sonora-agc2.workspace = true
+sonora-simd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wasapi.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }

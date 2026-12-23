@@ -1,0 +1,288 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Icon, IconButton, TextButton, Avatar } from "theme.slint";
+
+export enum ChatKind { day, new, message, pending }
+
+export struct ChatRow {
+    kind: ChatKind,
+    id: int,
+    author: string,
+    cookie: image,
+    time: string,
+    text: styled-text,
+    // Derselbe Text für Bildschirmleser.
+    plain: string,
+    edited: bool,
+    own: bool,
+    // Mit Bild, Name und Uhrzeit.
+    head: bool,
+}
+
+component Line inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 12px;
+        VerticalLayout { alignment: center; horizontal-stretch: 1; Rectangle { height: 1px; background: root.tint.with-alpha(0.35); } }
+        Text { text: root.text; color: root.tint; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+        VerticalLayout { alignment: center; horizontal-stretch: 1; Rectangle { height: 1px; background: root.tint.with-alpha(0.35); } }
+    }
+}
+
+/// Eine Zeile des Verlaufs. Die Liste misst eine neue Zeile, bevor es ihre bedingten Teile gibt.
+/// Darum steht die Höhe ohne sie fest.
+component Row inherits Rectangle {
+    in property <ChatRow> item;
+    in property <bool> online;
+    in property <bool> marked;
+    callback edit();
+    callback delete();
+    private property <bool> is-line: root.item.kind == ChatKind.day || root.item.kind == ChatKind.new;
+    private property <string> note: root.item.edited ? "edited" : root.item.kind == ChatKind.pending ? "sending …" : "";
+    private property <length> text-y: root.item.head ? 30px : 2px;
+    height: root.is-line ? 34px : root.text-y + body.preferred-height + (root.note != "" ? 17px : 0px) + 3px;
+    background: root.marked ? Theme.warning.with-alpha(0.12) : hover.has-hover && !root.is-line ? Theme.hover : transparent;
+
+    hover := TouchArea { }
+    ContextMenuArea {
+        enabled: !root.is-line;
+        Menu {
+            MenuItem { title: "Copy"; activated => { body.select-all(); body.copy(); body.clear-selection(); } }
+            if root.item.own && root.item.kind == ChatKind.message: MenuItem { title: "Edit"; enabled: root.online; activated => { root.edit(); } }
+            if root.item.own && root.item.kind == ChatKind.message: MenuItem { title: "Delete"; enabled: root.online; activated => { root.delete(); } }
+        }
+        body := StyledText {
+            x: 70px;
+            y: root.text-y;
+            width: parent.width - 94px;
+            height: self.preferred-height;
+            text: root.item.text;
+            default-color: Theme.text;
+            selectable: true;
+            selection-background-color: Theme.accent;
+            selection-foreground-color: white;
+            opacity: root.item.kind == ChatKind.pending ? 0.5 : 1;
+            accessible-role: text;
+            accessible-label: root.item.plain;
+        }
+    }
+    if root.is-line: Line {
+        text: root.item.kind == ChatKind.new ? "New" : root.item.time;
+        tint: root.item.kind == ChatKind.new ? Theme.danger : Theme.dim;
+    }
+    if root.item.head: Avatar {
+        x: 20px;
+        y: 8px;
+        cookie: root.item.cookie;
+    }
+    if root.item.head: HorizontalLayout {
+        x: 70px;
+        y: 8px;
+        height: 20px;
+        width: parent.width - 94px;
+        alignment: start;
+        spacing: 8px;
+        Text { text: root.item.author; color: Theme.cookie; font-weight: 600; vertical-alignment: bottom; }
+        Text { text: root.item.time; color: Theme.dim; font-size: 12px; vertical-alignment: bottom; }
+    }
+    if !root.item.head && !root.is-line && hover.has-hover: Text {
+        x: 20px;
+        y: 5px;
+        width: 36px;
+        text: root.item.time;
+        color: Theme.dim;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+    if root.note != "": Text {
+        x: 70px;
+        y: parent.height - 18px;
+        text: root.note;
+        color: Theme.dim;
+        font-size: 11px;
+    }
+}
+
+export component Chat inherits Rectangle {
+    in property <string> title;
+    in property <[ChatRow]> rows;
+    in property <bool> online;
+    in property <bool> loaded;
+    in property <string> status;
+    in property <string> notice;
+    // Nachricht, die gerade bearbeitet oder zum Löschen vorgeschlagen wird, sonst 0.
+    private property <int> editing;
+    private property <int> deleting;
+    // Bleibt am Ende des Verlaufs, bis der Nutzer nach oben scrollt.
+    out property <bool> at-end: true;
+    out property <bool> at-start: list.content-y > -120px;
+    callback submit(int, string) -> bool;
+    callback start-edit(int);
+    callback edit-last();
+    callback delete(int);
+    callback load-older();
+    callback retry();
+    background: Theme.background;
+
+    public function begin-edit(id: int, text: string) {
+        root.deleting = 0;
+        root.editing = id;
+        input.text = text;
+        input.focus();
+        input.set-selection-offsets(100000, 100000);
+    }
+    public function show-end() {
+        root.at-end = true;
+        list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+    }
+    public function keep-in-view(row: int) {
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+    }
+    public function reset() {
+        root.stop-editing();
+        root.deleting = 0;
+        input.focus();
+    }
+    public function focus-input() {
+        input.focus();
+    }
+    function stop-editing() {
+        if root.editing != 0 {
+            root.editing = 0;
+            input.text = "";
+        }
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: 48px;
+            HorizontalLayout {
+                padding-left: 20px;
+                spacing: 8px;
+                Text { text: "#"; color: Theme.dim; font-size: 19px; vertical-alignment: center; }
+                Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+        if !root.online: Rectangle {
+            height: 44px;
+            background: Theme.warning.with-alpha(0.16);
+            HorizontalLayout {
+                padding: 6px;
+                padding-left: 20px;
+                padding-right: 12px;
+                spacing: 12px;
+                Text { text: root.status; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                TextButton { text: "Reconnect"; clicked => { root.retry(); } }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := ListView {
+                private property <length> end: self.content-height - self.visible-height;
+                // Nur wenn der Nutzer selbst scrollt, nicht bei jeder Änderung der Höhe.
+                scrolled => { root.at-end = self.content-y <= -self.end + 30px; }
+                changed content-y => {
+                    if self.content-y > -1500px {
+                        root.load-older();
+                    }
+                }
+                changed visible-height => {
+                    if root.at-end { root.show-end(); }
+                }
+                for row in root.rows: Row {
+                    item: row;
+                    online: root.online;
+                    marked: row.id != 0 && (row.id == root.editing || row.id == root.deleting);
+                    edit => { root.start-edit(row.id); }
+                    delete => { root.stop-editing(); root.deleting = row.id; }
+                }
+            }
+            if root.rows.length == 0 && root.loaded: Text {
+                text: "Nothing here yet. Write the first message.";
+                color: Theme.dim;
+            }
+        }
+        if root.notice != "" || root.editing != 0: HorizontalLayout {
+            padding-left: 24px;
+            padding-top: 6px;
+            Text {
+                text: root.notice != "" ? root.notice : "Editing message. Enter saves, Esc cancels.";
+                color: root.notice != "" ? Theme.danger : Theme.dim;
+                font-size: 12px;
+            }
+        }
+        if root.deleting != 0: Rectangle {
+            height: 64px;
+            HorizontalLayout {
+                padding: 16px;
+                padding-left: 24px;
+                spacing: 10px;
+                Text { text: "Delete this message for everyone?"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                TextButton { text: "Cancel"; clicked => { root.deleting = 0; } }
+                TextButton { text: "Delete"; tint: Theme.danger; clicked => { root.delete(root.deleting); root.deleting = 0; } }
+            }
+        }
+        HorizontalLayout {
+            padding: 16px;
+            padding-top: 8px;
+            Rectangle {
+                height: min(input.preferred-height, 180px) + 22px;
+                border-radius: 14px;
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: input.has-focus ? Theme.accent : transparent;
+                scroll := Flickable {
+                    x: 14px;
+                    y: 11px;
+                    width: parent.width - 28px;
+                    height: parent.height - 22px;
+                    content-height: input.preferred-height;
+                    mouse-drag-pan-enabled: false;
+                    input := TextInput {
+                        width: scroll.width;
+                        height: max(self.preferred-height, scroll.height);
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent;
+                        accessible-label: "Message";
+                        cursor-position-changed(position) => {
+                            if position.y + scroll.content-y < 0 {
+                                scroll.content-y = -position.y;
+                            } else if position.y + 22px + scroll.content-y > scroll.height {
+                                scroll.content-y = min(0px, scroll.height - position.y - 22px);
+                            }
+                        }
+                        key-pressed(event) => {
+                            if event.text == Key.Return && !event.modifiers.shift {
+                                if root.submit(root.editing, self.text) {
+                                    root.editing = 0;
+                                    self.text = "";
+                                }
+                                return accept;
+                            }
+                            if event.text == Key.Escape {
+                                root.stop-editing();
+                                root.deleting = 0;
+                                return accept;
+                            }
+                            if event.text == Key.UpArrow && self.text == "" && root.online {
+                                root.edit-last();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+                if input.text == "" && input.preedit-text == "": Text {
+                    x: 14px;
+                    text: "Message #" + root.title;
+                    color: Theme.dim;
+                }
+            }
+        }
+    }
+}

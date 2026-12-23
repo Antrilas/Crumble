@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Crumble Status</title>
+<style>
+  body { margin: 0; background: #14181f; color: #eef2f8; font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 20px; }
+  #cookie { width: 48px; float: left; margin-right: 14px; }
+  h1 { font-size: 22px; margin: 0; color: #e6b570; }
+  #info { color: #9298a1; margin: 4px 0 24px; }
+  section { background: #1d4fb0; border-radius: 16px; padding: 16px 20px; margin-bottom: 14px; }
+  h2 { font-size: 17px; margin: 0; }
+  h2 small { color: #9298a1; font-weight: 400; font-size: 14px; margin-left: 8px; }
+  .facts { color: #9298a1; margin: 4px 0 0; }
+  .facts b { color: #eef2f8; font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 5px 0 5px 18px; border-top: 1px solid #ffffff26; white-space: nowrap; }
+  th { color: #9298a1; font-weight: 400; font-size: 13px; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  .user { display: flex; align-items: center; gap: 10px; }
+  #waiting .user { border-left: 3px solid #e6b570; }
+  #users h2 { margin: 26px 0 10px; }
+  #users .user { padding: 10px 20px; margin-bottom: 8px; }
+  .user div { flex: 1; overflow-wrap: anywhere; }
+  .user small { display: block; color: #9298a1; }
+  button { font: inherit; color: #eef2f8; background: #173f90; border: 0; border-radius: 10px; padding: 7px 14px; cursor: pointer; }
+  button.main { background: #e6b570; font-weight: 600; color: #2b1a08; }
+  button:hover { filter: brightness(1.15); }
+  button:disabled { opacity: .5; cursor: default; }
+  section h2 small, section .facts, section th, .user small { color: #cfdffc; }
+  [hidden] { display: none !important; }
+  #login { max-width: 320px; margin: 40px auto; display: grid; gap: 12px; }
+  input { font: inherit; color: #eef2f8; background: #262d39; border: 1px solid transparent; border-radius: 10px; padding: 9px 12px; }
+  input:focus { outline: 0; border-color: #e6b570; }
+  #error { color: #ffb3ad; margin: 0; }
+  #out { float: right; background: #262d39; }
+  .warn, .facts b.warn { color: #ffd58f; }
+  .bad, .facts b.bad { color: #ffb3ad; }
+</style>
+<main>
+  <button id="out" hidden>Sign out</button>
+  <svg id="cookie" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+    <mask id="bite">
+      <rect width="64" height="64" fill="#fff"/>
+      <circle cx="44" cy="3" r="7.5"/>
+      <circle cx="54" cy="11" r="9"/>
+      <circle cx="62" cy="23" r="7.5"/>
+    </mask>
+    <g mask="url(#bite)">
+      <circle cx="31" cy="33" r="29" fill="#b9793a"/>
+      <circle cx="30.5" cy="32" r="26.5" fill="#dca45d"/>
+      <circle cx="28" cy="29" r="20" fill="#e6b570"/>
+      <g fill="#5a3218">
+        <circle cx="21" cy="19" r="4.6"/>
+        <circle cx="37" cy="26" r="4.2"/>
+        <circle cx="16" cy="36" r="4"/>
+        <circle cx="30" cy="42" r="5"/>
+        <circle cx="46" cy="40" r="4.4"/>
+        <circle cx="19" cy="50" r="3.4"/>
+        <circle cx="39" cy="54" r="3.2"/>
+      </g>
+    </g>
+  </svg>
+  <h1>Crumble</h1>
+  <p id="info">Loading …</p>
+  <form id="login" hidden>
+    <input name="name" placeholder="Username" aria-label="Username" autocomplete="username" required>
+    <input name="password" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password" required>
+    <button class="main">Sign in</button>
+    <p id="error"></p>
+  </form>
+  <div id="content" hidden>
+  <div id="waiting"></div>
+  <div id="people"></div>
+  <p class="facts">Loss covers the last minute, traffic the last 10 seconds. Latency is measured from the other person's microphone to the listener's ear.</p>
+  <div id="users"></div>
+  </div>
+</main>
+<script>
+const WINDOW = 30; // Abfragen im Abstand von 2 Sekunden
+const past = new Map();
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function level(value, warn, bad) { return value >= bad ? "bad" : value >= warn ? "warn" : ""; }
+function duration(s) {
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.floor(s / 60) + " min";
+  if (s < 86400) return Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min";
+  return Math.floor(s / 86400) + " days " + Math.floor(s % 86400 / 3600) + " h";
+}
+// Anteil verlorener Pakete im Zeitfenster, in Prozent
+function loss(key, sent, lost, seen) {
+  seen.add(key);
+  let list = past.get(key) || [];
+  if (list.length && list[list.length - 1][0] > sent) list = [];
+  list.push([sent, lost]);
+  if (list.length > WINDOW) list.shift();
+  past.set(key, list);
+  const [s, l] = list.length > 1 ? list[0] : [0, 0];
+  return sent > s ? Math.max(0, lost - l) * 100 / (sent - s) : 0;
+}
+// Datenrate der letzten 10 Sekunden in kB/s
+function rate(key, bytes, seen) {
+  seen.add(key);
+  let list = past.get(key) || [];
+  if (list.length && list[list.length - 1][1] > bytes) list = [];
+  list.push([performance.now(), bytes]);
+  if (list.length > 6) list.shift();
+  past.set(key, list);
+  const [t, b] = list[0], ms = list[list.length - 1][0] - t;
+  return ms > 0 ? (bytes - b) / ms : 0;
+}
+function traffic(v) { return v.toFixed(1) + " kB/s"; }
+function percent(v) { return v.toFixed(1) + " %"; }
+
+async function decide(name, action, section) {
+  if (action === "delete" && !confirm("Delete the user \"" + name + "\"? This cannot be undone. Their messages stay.")) return;
+  const buttons = section.querySelectorAll("button"), info = section.querySelector("small");
+  for (const b of buttons) b.disabled = true;
+  try {
+    const answer = await post("konten", { name, action });
+    if (answer.ok) return void (info.textContent = action === "delete" ? "has been deleted" : "has been activated");
+    info.textContent = await answer.text();
+  } catch {
+    info.textContent = "The server is not responding.";
+  }
+  for (const b of buttons) b.disabled = false;
+}
+const shown = {};
+function showUsers(id, names, title, note, actions) {
+  // Nur bei Änderungen neu aufbauen, sonst verschwinden die Knöpfe unter dem Mauszeiger.
+  if (shown[id] === JSON.stringify(names)) return;
+  shown[id] = JSON.stringify(names);
+  const rows = names.map(name => {
+    const s = el("section", undefined, "user"), who = el("div", name);
+    who.append(el("small", note));
+    s.append(who);
+    for (const [action, text, cls] of actions) {
+      const b = el("button", text, cls);
+      b.onclick = () => decide(name, action, s);
+      s.append(b);
+    }
+    return s;
+  });
+  document.getElementById(id).replaceChildren(...(title && names.length ? [el("h2", title)] : []), ...rows);
+}
+
+function show(status) {
+  showUsers("waiting", status.waiting, "", "would like to join", [["activate", "Activate", "main"], ["delete", "Reject"]]);
+  showUsers("users", status.users, "Users", "", [["delete", "Delete"]]);
+  const n = status.people.length, seen = new Set(), sections = [];
+  const info = (n === 1 ? "1 person online" : n + " people online") + ". Server up for " + duration(status.uptime_s) + ".";
+  let totalIn = 0, totalOut = 0;
+  for (const p of status.people) {
+    const s = el("section"), h = el("h2", p.name), facts = el("p", undefined, "facts");
+    h.append(el("small", p.channel ? "in " + p.channel : "not in a call"));
+    const fact = (name, value, cls) => facts.append(facts.hasChildNodes() ? "  ·  " : "", name + " ", el("b", value, cls));
+    const down = loss("p" + p.id, p.sent, p.lost, seen);
+    fact("Ping", Math.round(p.ping_ms) + " ms", level(p.ping_ms, 60, 120));
+    fact("Loss from server", percent(down), level(down, 1, 5));
+    if (p.channel) fact("Audio dropouts", p.glitches, level(p.glitches, 1, 10));
+    const sends = rate("i" + p.id, p.bytes_in, seen), receives = rate("o" + p.id, p.bytes_out, seen);
+    totalIn += sends;
+    totalOut += receives;
+    fact("Sends", traffic(sends));
+    fact("Receives", traffic(receives));
+    fact("online for", duration(p.online_s));
+    s.append(h, facts);
+    if (p.hears.length) {
+      const table = el("table"), head = el("tr");
+      for (const t of ["hears", "Latency", "Buffer", "Loss", "Concealed"]) head.append(el("th", t));
+      table.append(head);
+      for (const o of p.hears) {
+        const v = loss("h" + p.id + "-" + o.id, o.sent, o.lost, seen), row = el("tr");
+        row.append(el("td", o.name),
+          el("td", o.latency_ms + " ms", level(o.latency_ms, 150, 250)),
+          el("td", o.buffer_ms + " ms"),
+          el("td", percent(v), level(v, 2, 10)),
+          el("td", o.concealed));
+        table.append(row);
+      }
+      const scroll = el("div", undefined, "scroll");
+      scroll.append(table);
+      s.append(scroll);
+    }
+    sections.push(s);
+  }
+  document.getElementById("info").textContent =
+    info + " Total traffic: " + traffic(totalIn) + " in, " + traffic(totalOut) + " out.";
+  for (const key of past.keys()) if (!seen.has(key)) past.delete(key);
+  document.getElementById("people").replaceChildren(...sections);
+}
+const byId = id => document.getElementById(id);
+function signedIn(yes) {
+  byId("content").hidden = byId("out").hidden = !yes;
+  if (!yes && byId("login").hidden) byId("info").textContent = "Sign in with your Crumble account.";
+  byId("login").hidden = yes;
+}
+function post(path, body) {
+  return fetch(path, { method: "POST", headers: { "X-Claudecord": "1" }, body: JSON.stringify(body) });
+}
+byId("login").onsubmit = async event => {
+  event.preventDefault();
+  const form = event.target, button = form.querySelector("button");
+  button.disabled = true;
+  byId("error").textContent = "";
+  try {
+    const answer = await post("anmelden", { name: form.elements.name.value, password: form.elements.password.value });
+    if (answer.ok) {
+      form.reset();
+      await load();
+    } else byId("error").textContent = await answer.text();
+  } catch {
+    byId("error").textContent = "The server is not responding.";
+  }
+  button.disabled = false;
+};
+byId("out").onclick = async () => { await post("abmelden", {}); signedIn(false); };
+async function load() {
+  const answer = await fetch("werte", { signal: AbortSignal.timeout(4000) });
+  signedIn(answer.ok);
+  if (answer.ok) show(await answer.json());
+}
+async function update() {
+  try {
+    await load();
+  } catch {
+    document.getElementById("info").textContent = "The server is not responding.";
+  }
+  setTimeout(update, 2000);
+}
+update();
+</script>
+</html>

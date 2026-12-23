@@ -1,0 +1,36 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "claudecord_client"
+path = "src/lib.rs"
+
+# Die eigentliche App mit Fenster.
+[[bin]]
+name = "crumble"
+path = "src/main.rs"
+
+# Konsolenprogramm zum Messen und Testen.
+[[bin]]
+name = "client"
+path = "src/bin/client.rs"
+
+[dependencies]
+audio.workspace = true
+aws-lc-rs.workspace = true
+bytes.workspace = true
+protocol.workspace = true
+quinn.workspace = true
+rtrb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "compat-1-2", "renderer-software", "std"] }
+windows = { workspace = true, features = ["Win32_Networking_WinHttp", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build = "1.19.1"

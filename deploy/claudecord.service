@@ -1,0 +1,32 @@
+[Unit]
+Description=Claudecord-Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=claudecord
+StateDirectory=claudecord
+StateDirectoryMode=0700
+ExecStart=/usr/local/lib/claudecord/server start --adresse 0.0.0.0:47800 --status 0.0.0.0:8080 --daten /var/lib/claudecord
+# Der Server verabschiedet sich bei SIGINT sauber von den Clients.
+KillSignal=SIGINT
+TimeoutStopSec=5
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,307 @@
+import { ListView, Slider } from "std-widgets.slint";
+import { Theme, Icon, IconButton, Avatar, Cookie } from "theme.slint";
+
+export enum SideKind { heading, text, voice, member, volume, premium }
+
+export struct SideRow {
+    kind: SideKind,
+    id: int,
+    name: string,
+    // Text: angezeigt. Voice: selbst darin. Member: Regler offen.
+    selected: bool,
+    unread: bool,
+    cookie: image,
+    speaking: bool,
+    // Member: Lautstärke ist einstellbar.
+    adjustable: bool,
+    percent: int,
+}
+
+component Entry inherits Rectangle {
+    in property <SideRow> item;
+    callback clicked <=> touch.clicked;
+    callback volume(int);
+    callback volume-done();
+    private property <bool> strong: root.item.unread || root.item.selected;
+
+    if root.item.kind == SideKind.heading: Text {
+        x: 16px;
+        y: 14px;
+        text: root.item.name;
+        color: Theme.side-dim;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    if root.item.kind == SideKind.member: HorizontalLayout {
+        padding-left: 40px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                size: 22px;
+                cookie: root.item.cookie;
+                speaking: root.item.speaking;
+            }
+        }
+        Text {
+            text: root.item.name;
+            color: root.item.speaking ? Theme.side-text : Theme.side-dim;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.item.percent != 100: Text {
+            text: root.item.percent + " %";
+            color: Theme.side-dim;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+    if root.item.kind == SideKind.volume: HorizontalLayout {
+        padding-left: 66px;
+        padding-right: 16px;
+        slider := Slider {
+            minimum: 0;
+            maximum: 200;
+            step: 10;
+            value: root.item.percent;
+            accessible-label: "Volume of " + root.item.name;
+            changed(value) => { root.volume(round(value)); }
+            released => { root.volume-done(); }
+        }
+        // Die Liste verwendet Zeilen für andere Personen wieder.
+        property <int> percent: root.item.percent;
+        changed percent => { slider.value = self.percent; }
+    }
+    if root.item.kind == SideKind.premium: Rectangle {
+        x: 12px;
+        y: 14px;
+        width: parent.width - 24px;
+        height: 40px;
+        border-radius: 14px;
+        background: touch.has-hover
+            ? @linear-gradient(100deg, #f3c885, #dd9a55)
+            : @linear-gradient(100deg, #e6b570, #cc8743);
+        accessible-role: button;
+        accessible-label: "Buy Premium";
+        accessible-action-default => { touch.clicked(); }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Icon { text: "\u{E735}"; color: #2b1a08; }
+            Text {
+                text: "Buy Premium";
+                color: #2b1a08;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.item.kind == SideKind.premium || root.item.kind == SideKind.text || root.item.kind == SideKind.voice || root.item.adjustable;
+        mouse-cursor: self.enabled ? pointer : default;
+    }
+    if root.item.adjustable: Rectangle {
+        x: 32px;
+        width: parent.width - 40px;
+        height: parent.height - 2px;
+        border-radius: 14px;
+        background: root.item.selected ? Theme.side-selected : touch.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: "Change volume of " + root.item.name;
+        accessible-action-default => { touch.clicked(); }
+    }
+    if root.item.kind == SideKind.text || root.item.kind == SideKind.voice: Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 2px;
+        border-radius: 14px;
+        background: root.item.selected ? Theme.side-selected : touch.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: (root.item.kind == SideKind.text ? "Text channel " : "Voice channel ") + root.item.name + (root.item.unread ? ", unread" : "");
+        accessible-action-default => { touch.clicked(); }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 8px;
+            if root.item.kind == SideKind.text: Text {
+                width: 16px;
+                text: "#";
+                font-size: 17px;
+                color: Theme.side-dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.item.kind == SideKind.voice: Icon {
+                width: 16px;
+                text: "\u{E767}";
+                font-size: 14px;
+                color: root.item.selected ? Theme.side-speaking : Theme.side-dim;
+            }
+            Text {
+                text: root.item.name;
+                color: root.strong ? Theme.side-text : Theme.side-dim;
+                font-weight: root.item.unread ? 700 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if root.item.unread: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.cookie;
+                }
+            }
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <[SideRow]> rows;
+    in property <string> name;
+    in property <image> cookie;
+    in property <string> voice-channel;
+    in property <string> voice-status;
+    in property <bool> speaking;
+    in property <bool> muted;
+    callback select(int);
+    callback join(int);
+    callback leave();
+    callback toggle-mute();
+    callback open-settings();
+    callback open-premium();
+    callback open-stats();
+    callback open-profile();
+    callback toggle-volume(string);
+    callback volume(string, int);
+    callback volume-done();
+    background: Theme.side;
+
+    VerticalLayout {
+        HorizontalLayout {
+            height: 50px;
+            padding-left: 14px;
+            padding-right: 12px;
+            spacing: 9px;
+            Cookie { width: 24px; }
+            Text {
+                text: "CMFC";
+                color: Theme.side-text;
+                font-size: 16px;
+                font-weight: 700;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        ListView {
+            vertical-stretch: 1;
+            for row in root.rows: Entry {
+                height: row.kind == SideKind.premium ? 62px : row.kind == SideKind.heading ? 38px : row.kind == SideKind.member ? 30px : 34px;
+                item: row;
+                clicked => {
+                    if row.kind == SideKind.member {
+                        root.toggle-volume(row.name);
+                    } else if row.kind == SideKind.text {
+                        root.select(row.id);
+                    } else if row.kind == SideKind.premium {
+                        root.open-premium();
+                    } else {
+                        root.join(row.id);
+                    }
+                }
+                volume(percent) => { root.volume(row.name, percent); }
+                volume-done => { root.volume-done(); }
+            }
+        }
+        if root.voice-channel != "": Rectangle {
+            height: 56px;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-stats(); }
+            }
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 16px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.voice-channel;
+                        color: Theme.side-speaking;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.voice-status;
+                        color: Theme.side-dim;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                IconButton {
+                    icon: "\u{E9D9}";
+                    label: "Connection statistics";
+                    tint: Theme.side-text;
+                    clicked => { root.open-stats(); }
+                }
+                IconButton {
+                    icon: "\u{E778}";
+                    label: "Leave call";
+                    tint: Theme.side-danger;
+                    clicked => { root.leave(); }
+                }
+            }
+        }
+        Rectangle {
+            height: 56px;
+            background: Theme.side-dark;
+            TouchArea {
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: "Edit profile";
+                accessible-action-default => { self.clicked(); }
+                clicked => { root.open-profile(); }
+            }
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                spacing: 10px;
+                Avatar {
+                    cookie: root.cookie;
+                    speaking: root.speaking;
+                }
+                Text {
+                    text: root.name;
+                    color: Theme.side-text;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: root.muted ? "\u{EC54}" : "\u{E720}";
+                    label: root.muted ? "Unmute" : "Mute";
+                    tint: root.muted ? Theme.side-danger : Theme.side-text;
+                    clicked => { root.toggle-mute(); }
+                }
+                IconButton {
+                    icon: "\u{E713}";
+                    label: "Settings";
+                    tint: Theme.side-text;
+                    clicked => { root.open-settings(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,377 @@
+import { PremiumPage } from "premium.slint";
+import { StatsPage, StatGroup, StatRow } from "stats.slint";
+import { ProfilePage, CookieTile, ToppingRow } from "profile.slint";
+import { Theme, TextButton, IconButton, Field, Cookie } from "theme.slint";
+import { Sidebar, SideRow, SideKind } from "sidebar.slint";
+import { SettingsPage } from "settings.slint";
+import { Chat, ChatRow, ChatKind } from "chat.slint";
+
+export { SideRow, SideKind, ChatRow, ChatKind }
+
+component Login inherits Rectangle {
+    in property <string> error;
+    in property <string> note;
+    in property <bool> busy;
+    in-out property <bool> registering;
+    in-out property <string> server;
+    callback sign-in(string, string, string, string, bool);
+    background: Theme.background;
+    function submit() {
+        if !root.busy {
+            root.sign-in(server.text, name.text, password.text, repeated.text, root.registering);
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 360px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    Cookie { width: 64px; height: 64px; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "Crumble"; color: Theme.cookie; font-size: 28px; font-weight: 700; }
+                        Text { text: "Cookie Monster Fan Club"; color: Theme.dim; font-size: 13px; }
+                    }
+                }
+                Rectangle { height: 4px; }
+                Text { text: root.registering ? "Create account" : "Sign in"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                if root.note != "": Rectangle {
+                    background: Theme.accent.with-alpha(0.16);
+                    border-radius: 14px;
+                    VerticalLayout {
+                        padding: 12px;
+                        Text { text: root.note + " Once that is done, you can sign in here."; color: Theme.text; wrap: word-wrap; }
+                    }
+                }
+                server := Field {
+                    label: "Server, for example chat.example.com";
+                    text <=> root.server;
+                    enabled: !root.busy;
+                    accepted => { name.take-focus(); }
+                    init => { if root.server == "" { self.take-focus(); } }
+                }
+                name := Field {
+                    label: "Username";
+                    enabled: !root.busy;
+                    accepted => { password.take-focus(); }
+                    init => { if root.server != "" { self.take-focus(); } }
+                }
+                password := Field {
+                    label: root.registering ? "Password, at least 8 characters" : "Password";
+                    secret: true;
+                    enabled: !root.busy;
+                    accepted => {
+                        if root.registering {
+                            repeated.take-focus();
+                        } else {
+                            root.submit();
+                        }
+                    }
+                }
+                repeated := Field {
+                    visible: root.registering;
+                    height: root.registering ? self.preferred-height : 0px;
+                    label: "Repeat password";
+                    secret: true;
+                    enabled: root.registering && !root.busy;
+                    accepted => { root.submit(); }
+                }
+                if root.error != "": Text { text: root.error; color: Theme.danger; wrap: word-wrap; }
+                TextButton {
+                    text: root.busy ? "One moment …" : root.registering ? "Register" : "Sign in";
+                    tint: Theme.accent;
+                    enabled: !root.busy;
+                    clicked => { root.submit(); }
+                }
+                TextButton {
+                    text: root.registering ? "I already have an account" : "Create a new account";
+                    tint: Theme.background;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.registering = !root.registering;
+                        name.take-focus();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Crumble";
+    icon: @image-url("cookie.svg");
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 640px;
+    min-height: 420px;
+    background: Theme.background;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+
+    in property <string> version;
+    in-out property <string> update-text;
+    // Bereit zum Neustart, sonst hat das Einspielen nicht geklappt.
+    in property <bool> update-ready;
+    callback restart();
+
+    in property <bool> registered;
+    in property <bool> busy;
+    in property <string> login-error;
+    in property <string> login-note;
+    in-out property <bool> registering;
+    // Zum Anmelden, danach der Server, an dem man angemeldet ist.
+    in-out property <string> server;
+    // Server, Name, Passwort, Wiederholung, neues Konto.
+    callback sign-in(string, string, string, string, bool);
+    callback sign-out();
+
+    in property <[SideRow]> side;
+    in property <string> name;
+    in property <image> cookie;
+    in property <string> voice-channel;
+    in property <string> voice-status;
+    in property <bool> speaking;
+    in property <bool> muted;
+    callback select(int);
+    callback join(int);
+    callback leave();
+    callback toggle-mute();
+    callback toggle-volume(string);
+    callback volume(string, int);
+    callback volume-done();
+
+    in property <string> channel;
+    in property <[ChatRow]> rows;
+    in property <bool> online;
+    in property <bool> loaded;
+    in property <string> status;
+    in property <string> notice;
+    out property <bool> at-end: chat.at-end;
+    out property <bool> at-start: chat.at-start;
+    callback submit <=> chat.submit;
+    callback start-edit <=> chat.start-edit;
+    callback edit-last <=> chat.edit-last;
+    callback delete <=> chat.delete;
+    callback load-older <=> chat.load-older;
+    callback retry <=> chat.retry;
+    public function begin-edit(id: int, text: string) { chat.begin-edit(id, text); }
+    public function show-end() { chat.show-end(); }
+    public function keep-in-view(row: int) { chat.keep-in-view(row); }
+    public function reset-chat() { chat.reset(); }
+
+    in-out property <bool> premium-open;
+    in-out property <bool> stats-open;
+    in property <[StatGroup]> stats;
+    callback open-stats();
+    function show-stats() {
+        root.close-pages();
+        root.open-stats();
+    }
+    public function close-pages() {
+        root.close-settings();
+        root.premium-open = false;
+        root.stats-open = false;
+        root.profile-open = false;
+    }
+    in-out property <bool> profile-open;
+    in property <image> plain-cookie;
+    in property <[color]> dough-colors;
+    in property <[color]> topping-colors;
+    in property <int> dough;
+    in property <[CookieTile]> cookie-shapes;
+    in property <[CookieTile]> cookie-toppings;
+    in property <[ToppingRow]> cookie-chosen;
+    in property <bool> password-busy;
+    in property <string> password-error;
+    in property <string> password-note;
+    callback open-profile();
+    callback pick-dough(int);
+    callback pick-shape(int);
+    callback toggle-topping(int);
+    callback pick-topping-color(int, int, int);
+    callback surprise();
+    callback change-password(string, string, string);
+    function show-profile() {
+        root.close-pages();
+        root.open-profile();
+    }
+    in-out property <bool> settings-open;
+    in property <[string]> inputs;
+    in property <[string]> outputs;
+    in property <int> input;
+    in property <int> output;
+    in property <int> activation;
+    in property <string> key;
+    in property <bool> picking;
+    in property <int> noise;
+    in property <bool> auto-gain;
+    in property <bool> testing;
+    in property <float> level;
+    in property <bool> talking;
+    in property <int> mic-volume;
+    in property <int> threshold;
+    in property <string> settings-error;
+    callback open-settings();
+    callback close-settings();
+    callback pick-input(int);
+    callback pick-output(int);
+    callback pick-activation(int);
+    callback pick-key();
+    callback pick-noise(int);
+    callback set-auto-gain(bool);
+    callback toggle-test();
+    callback set-mic-volume(int);
+    callback set-threshold(int);
+    callback save-settings();
+
+    HorizontalLayout {
+        visible: root.registered;
+        Sidebar {
+            width: 240px;
+            rows: root.side;
+            name: root.name;
+            cookie: root.cookie;
+            voice-channel: root.voice-channel;
+            voice-status: root.voice-status;
+            speaking: root.speaking;
+            muted: root.muted;
+            select(id) => {
+                root.close-pages();
+                root.select(id);
+            }
+            join(id) => { root.join(id); }
+            leave => { root.leave(); }
+            toggle-mute => { root.toggle-mute(); }
+            open-settings => {
+                root.close-pages();
+                root.open-settings();
+            }
+            open-premium => {
+                root.close-pages();
+                root.premium-open = true;
+            }
+            open-stats => { root.show-stats(); }
+            open-profile => { root.show-profile(); }
+            toggle-volume(name) => { root.toggle-volume(name); }
+            volume(name, percent) => { root.volume(name, percent); }
+            volume-done => { root.volume-done(); }
+        }
+        chat := Chat {
+            horizontal-stretch: 1;
+            title: root.channel;
+            rows: root.rows;
+            online: root.online;
+            loaded: root.loaded;
+            status: root.status;
+            notice: root.notice;
+        }
+    }
+    if root.registered && root.settings-open: SettingsPage {
+        x: 240px;
+        width: parent.width - 240px;
+        height: 100%;
+        inputs: root.inputs;
+        outputs: root.outputs;
+        input: root.input;
+        output: root.output;
+        activation: root.activation;
+        key: root.key;
+        picking: root.picking;
+        noise: root.noise;
+        auto-gain: root.auto-gain;
+        in-call: root.voice-channel != "";
+        testing: root.testing;
+        level: root.level;
+        talking: root.talking;
+        mic-volume: root.mic-volume;
+        threshold: root.threshold;
+        error: root.settings-error;
+        close => { root.close-settings(); }
+        pick-input(i) => { root.pick-input(i); }
+        pick-output(i) => { root.pick-output(i); }
+        pick-activation(i) => { root.pick-activation(i); }
+        pick-key => { root.pick-key(); }
+        pick-noise(i) => { root.pick-noise(i); }
+        set-auto-gain(on) => { root.set-auto-gain(on); }
+        toggle-test => { root.toggle-test(); }
+        set-mic-volume(percent) => { root.set-mic-volume(percent); }
+        set-threshold(level) => { root.set-threshold(level); }
+        save => { root.save-settings(); }
+        name: root.name;
+        server: root.server;
+        version: root.version;
+        sign-out => { root.sign-out(); }
+        open-stats => { root.show-stats(); }
+        open-profile => { root.show-profile(); }
+    }
+    if root.registered && root.profile-open: ProfilePage {
+        x: 240px;
+        width: parent.width - 240px;
+        height: 100%;
+        name: root.name;
+        online: root.online;
+        cookie: root.cookie;
+        plain: root.plain-cookie;
+        dough-colors: root.dough-colors;
+        topping-colors: root.topping-colors;
+        dough: root.dough;
+        shapes: root.cookie-shapes;
+        toppings: root.cookie-toppings;
+        chosen: root.cookie-chosen;
+        password-busy: root.password-busy;
+        password-error: root.password-error;
+        password-note: root.password-note;
+        close => { root.profile-open = false; }
+        pick-dough(i) => { root.pick-dough(i); }
+        pick-shape(i) => { root.pick-shape(i); }
+        toggle-topping(i) => { root.toggle-topping(i); }
+        pick-color(kind, slot, i) => { root.pick-topping-color(kind, slot, i); }
+        surprise => { root.surprise(); }
+        change-password(old, new, repeated) => { root.change-password(old, new, repeated); }
+    }
+    if root.registered && root.stats-open: StatsPage {
+        x: 240px;
+        width: parent.width - 240px;
+        height: 100%;
+        groups: root.stats;
+        close => { root.stats-open = false; }
+    }
+    if root.registered && root.premium-open: PremiumPage {
+        x: 240px;
+        width: parent.width - 240px;
+        height: 100%;
+        close => { root.premium-open = false; }
+    }
+    if !root.registered: Login {
+        width: 100%;
+        height: 100%;
+        error: root.login-error;
+        busy: root.busy;
+        note: root.login-note;
+        registering <=> root.registering;
+        server <=> root.server;
+        sign-in(server, name, password, repeated, register) => { root.sign-in(server, name, password, repeated, register); }
+    }
+    if root.update-text != "": Rectangle {
+        x: (root.registered ? 240px : 0px) + (root.width - (root.registered ? 240px : 0px) - self.width) / 2;
+        y: 7px;
+        width: min(notice.preferred-width, root.width - 380px);
+        height: 38px;
+        border-radius: 14px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.cookie;
+        notice := HorizontalLayout {
+            padding: 4px;
+            padding-left: 14px;
+            spacing: 12px;
+            Text { text: root.update-text; color: Theme.text; vertical-alignment: center; overflow: elide; }
+            if root.update-ready: TextButton { text: "Restart"; tint: Theme.accent; clicked => { root.restart(); } }
+            if !root.update-ready: IconButton { height: 30px; icon: "\u{E711}"; label: "Dismiss"; clicked => { root.update-text = ""; } }
+        }
+    }
+}

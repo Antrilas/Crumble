@@ -1,0 +1,33 @@
+# Baut crumble.exe und veröffentlicht sie, sobald ein Tag wie v0.2.0 hochgeladen wird. Die App holt
+# sich von dort ihre Updates.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Tag und Version vergleichen
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: cargo test --locked -p client -p audio -p protocol
+      - run: cargo build --locked --release -p client --bin crumble
+      - name: Veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd target/release
+          echo "$VERSION $(sha256sum crumble.exe | cut -d' ' -f1)" > version.txt
+          gh release create "$GITHUB_REF_NAME" crumble.exe version.txt --repo "$GITHUB_REPOSITORY" --title "Crumble $VERSION" --generate-notes

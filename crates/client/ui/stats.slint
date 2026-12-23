@@ -1,0 +1,82 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Page } from "theme.slint";
+
+export struct StatRow {
+    name: string,
+    now: string,
+    average: string,
+    worst: string,
+    // 0 gut, 1 auffällig, 2 schlecht.
+    now-level: int,
+    average-level: int,
+    worst-level: int,
+}
+
+export struct StatGroup {
+    title: string,
+    rows: [StatRow],
+    note: string,
+}
+
+component Value inherits Text {
+    in property <int> level;
+    width: 104px;
+    color: root.level == 2 ? Theme.danger : root.level == 1 ? Theme.warning : Theme.text;
+    horizontal-alignment: right;
+}
+
+component Head inherits Text {
+    width: 104px;
+    color: Theme.dim;
+    font-size: 12px;
+    horizontal-alignment: right;
+}
+
+export component StatsPage inherits Page {
+    in property <[StatGroup]> groups;
+    title: "Connection";
+    scroll := ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: min(root.width, 640px);
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+            for group in root.groups: Rectangle {
+                background: Theme.panel;
+                border-radius: 14px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 9px;
+                    HorizontalLayout {
+                        Text {
+                            text: group.title;
+                            color: Theme.cookie;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if group.rows.length > 0: Head { text: "Now"; }
+                        if group.rows.length > 0: Head { text: "1 min average"; }
+                        if group.rows.length > 0: Head { text: "1 min max"; }
+                    }
+                    for row in group.rows: HorizontalLayout {
+                        Text { text: row.name; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+                        Value { text: row.now; level: row.now-level; }
+                        Value { text: row.average; level: row.average-level; }
+                        Value { text: row.worst; level: row.worst-level; }
+                    }
+                    if group.note != "": Text { text: group.note; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                }
+            }
+            Text {
+                text: "Latency is measured from the other person's microphone to your ear. Packet loss under \"Now\" covers the last 5 seconds.";
+                color: Theme.dim;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

@@ -1,0 +1,192 @@
+// Krümelmonster-Blau und Kekse: Die Gruppe heißt "Cookie Monster Fan Club".
+export global Theme {
+    out property <color> background: #14181f;
+    out property <color> panel: #0d1015;
+    out property <color> raised: #262d39;
+    out property <color> hover: #ffffff0d;
+    out property <color> selected: #ffffff1a;
+    out property <color> line: #ffffff14;
+    out property <color> text: #eef2f8;
+    out property <color> dim: #9aa5b6;
+    out property <color> accent: #2f6fdb;
+    out property <color> cookie: #e6b570;
+    out property <color> speaking: #3ecf8e;
+    out property <color> danger: #e5645f;
+    out property <color> warning: #e6b570;
+    // Auf der blauen Leiste.
+    out property <color> side: #1d4fb0;
+    out property <color> side-dark: #173f90;
+    // Durchscheinend, liegt über dem Text der Zeile.
+    out property <color> side-selected: #00000033;
+    out property <color> side-text: #ffffff;
+    out property <color> side-dim: #cfdffc;
+    out property <color> side-speaking: #86f5bf;
+    out property <color> side-danger: #ffc2bd;
+}
+
+
+export component Cookie inherits Image {
+    source: @image-url("cookie.svg");
+    image-fit: contain;
+    accessible-role: none;
+}
+
+/// Zeichen aus der Symbolschrift von Windows 10 und 11.
+export component Icon inherits Text {
+    font-family: "Segoe MDL2 Assets";
+    font-size: 16px;
+    color: Theme.dim;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <color> tint: Theme.dim;
+    callback clicked <=> touch.clicked;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.selected : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; }
+    Icon {
+        text: root.icon;
+        color: root.tint;
+    }
+}
+
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.raised;
+    in property <bool> enabled: true;
+    callback clicked <=> touch.clicked;
+    height: 32px;
+    border-radius: 10px;
+    background: touch.has-hover ? root.tint.brighter(15%) : root.tint;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+/// Der Keks einer Person.
+export component Avatar inherits Rectangle {
+    in property <image> cookie;
+    in property <bool> speaking;
+    in property <length> size: 36px;
+    width: root.size;
+    height: root.size;
+    if root.speaking: Rectangle {
+        width: root.size + 6px;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: Theme.side-speaking;
+    }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.cookie;
+        accessible-role: none;
+    }
+}
+
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> secret;
+    in property <bool> enabled: true;
+    in-out property <string> text <=> input.text;
+    callback accepted();
+    public function take-focus() { input.focus(); }
+    public function clear() { input.text = ""; }
+    spacing: 5px;
+    Text { text: root.label; color: Theme.dim; font-size: 12px; }
+    Rectangle {
+        height: 40px;
+        border-radius: 14px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : transparent;
+        clip: true;
+        input := TextInput {
+            x: 12px;
+            width: parent.width - 24px;
+            height: 100%;
+            vertical-alignment: center;
+            single-line: true;
+            input-type: root.secret ? InputType.password : InputType.text;
+            color: Theme.text;
+            selection-background-color: Theme.accent;
+            enabled: root.enabled;
+            accessible-label: root.label;
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+/// Seite, die den Chat verdeckt. Schließt mit dem Kreuz oder Esc.
+export component Page inherits Rectangle {
+    in property <string> title;
+    callback close();
+    background: Theme.background;
+
+    // Fängt Klicks ab, die sonst den Chat darunter träfen.
+    TouchArea { }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+            }
+            return accept;
+        }
+    }
+    init => { keys.focus(); }
+
+    VerticalLayout {
+        Rectangle {
+            height: 52px;
+            HorizontalLayout {
+                padding: 9px;
+                padding-left: 24px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                IconButton {
+                    icon: "\u{E711}";
+                    label: "Close " + root.title;
+                    clicked => { root.close(); }
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+        @children
+    }
+}

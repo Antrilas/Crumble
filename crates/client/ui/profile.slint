@@ -1,0 +1,282 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Page, Field, TextButton } from "theme.slint";
+
+export struct CookieTile {
+    name: string,
+    image: image,
+    selected: bool,
+    enabled: bool,
+}
+
+export struct ToppingRow {
+    kind: int,
+    name: string,
+    image: image,
+    first-label: string,
+    // Leer, wenn das Topping nur eine Farbe hat.
+    second-label: string,
+    first: int,
+    second: int,
+}
+
+component Heading inherits Text {
+    color: Theme.text;
+    font-weight: 600;
+}
+
+/// Farben zum Anklicken, bricht um, wenn der Platz nicht reicht.
+component Swatches inherits Rectangle {
+    in property <[color]> colors;
+    in property <int> current;
+    in property <string> label;
+    callback picked(int);
+    in property <length> step: 33px;
+    private property <int> columns: max(1, floor((self.width + 1px) / root.step));
+    height: ceil(root.colors.length / root.columns) * root.step - 1px;
+    horizontal-stretch: 1;
+    for color[i] in root.colors: Rectangle {
+        x: mod(i, root.columns) * root.step;
+        y: floor(i / root.columns) * root.step;
+        width: root.step - 1px;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: i == root.current ? 2px : 0px;
+        border-color: white;
+        accessible-role: radio-button;
+        accessible-label: root.label + " " + (i + 1);
+        accessible-checkable: true;
+        accessible-checked: i == root.current;
+        accessible-action-default => { touch.clicked(); }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(i); }
+        }
+        Rectangle {
+            width: touch.has-hover && i != root.current ? root.step - 5px : root.step - 9px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: color;
+            border-width: 1px;
+            border-color: #ffffff40;
+        }
+    }
+}
+
+component Tiles inherits Rectangle {
+    in property <[CookieTile]> tiles;
+    callback picked(int);
+    private property <int> columns: max(1, floor((self.width + 9px) / 107px));
+    height: ceil(root.tiles.length / root.columns) * 105px - 9px;
+    for tile[i] in root.tiles: Rectangle {
+        x: mod(i, root.columns) * 107px;
+        y: floor(i / root.columns) * 105px;
+        width: 98px;
+        height: 96px;
+        border-radius: 14px;
+        border-width: tile.selected ? 2px : 0px;
+        border-color: Theme.cookie;
+        background: touch.has-hover && tile.enabled ? Theme.raised : Theme.panel;
+        opacity: tile.enabled ? 1 : 0.35;
+        accessible-role: button;
+        accessible-label: tile.name;
+        accessible-checkable: true;
+        accessible-checked: tile.selected;
+        accessible-action-default => { touch.clicked(); }
+        touch := TouchArea {
+            enabled: tile.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.picked(i); }
+        }
+        Image {
+            y: 10px;
+            width: 52px;
+            height: 52px;
+            source: tile.image;
+            accessible-role: none;
+        }
+        Text {
+            y: 69px;
+            text: tile.name;
+            color: Theme.text;
+        }
+    }
+}
+
+component ColorLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <[color]> colors;
+    in property <int> current;
+    callback picked <=> swatches.picked;
+    spacing: 8px;
+    Text {
+        width: 88px;
+        text: root.label;
+        color: Theme.dim;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    swatches := Swatches {
+        step: 28px;
+        label: root.label;
+        colors: root.colors;
+        current: root.current;
+    }
+}
+
+export component ProfilePage inherits Page {
+    in property <string> name;
+    in property <bool> online;
+    in property <image> cookie;
+    // Teig und Form ohne Topping.
+    in property <image> plain;
+    in property <[color]> dough-colors;
+    in property <[color]> topping-colors;
+    in property <int> dough;
+    in property <[CookieTile]> shapes;
+    in property <[CookieTile]> toppings;
+    in property <[ToppingRow]> chosen;
+    in property <bool> password-busy;
+    in property <string> password-error;
+    in property <string> password-note;
+    callback pick-dough(int);
+    callback pick-shape(int);
+    callback toggle-topping(int);
+    // Topping, erste oder zweite Farbe, Nummer der Farbe.
+    callback pick-color(int, int, int);
+    callback surprise();
+    callback change-password(string, string, string);
+    title: "Profile";
+    changed password-note => {
+        if root.password-note != "" {
+            old.clear();
+            new.clear();
+            repeated.clear();
+        }
+    }
+    function submit() {
+        if !root.password-busy {
+            root.change-password(old.text, new.text, repeated.text);
+        }
+    }
+    scroll := ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: min(700px, scroll.visible-width);
+            padding: 24px;
+            spacing: 10px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 20px;
+                Image {
+                    width: 110px;
+                    height: 110px;
+                    source: root.cookie;
+                    accessible-role: none;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text { text: root.name; color: Theme.cookie; font-size: 20px; font-weight: 700; overflow: elide; }
+                    Text {
+                        text: root.online ? "Everyone sees your cookie next to your name." : "Not connected. You can change your cookie once you are back online.";
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    TextButton { text: "Surprise me"; enabled: root.online; clicked => { root.surprise(); } }
+                }
+            }
+            Rectangle { height: 2px; }
+            Heading { text: "Dough"; }
+            HorizontalLayout {
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: start;
+                    Image { width: 40px; height: 40px; source: root.plain; accessible-role: none; }
+                }
+                VerticalLayout {
+                    padding-top: 4px;
+                    horizontal-stretch: 1;
+                    Swatches {
+                        label: "Dough";
+                        colors: root.dough-colors;
+                        current: root.dough;
+                        picked(i) => { root.pick-dough(i); }
+                    }
+                }
+            }
+            Rectangle { height: 2px; }
+            Heading { text: "Shape"; }
+            Tiles { tiles: root.shapes; picked(i) => { root.pick-shape(i); } }
+            Rectangle { height: 2px; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Heading { text: "Toppings"; }
+                Text { text: root.chosen.length + " of 3"; color: Theme.dim; }
+            }
+            Tiles { tiles: root.toppings; picked(i) => { root.toggle-topping(i); } }
+            for row in root.chosen: Rectangle {
+                background: Theme.panel;
+                border-radius: 14px;
+                HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 14px;
+                    spacing: 12px;
+                    Image { width: 44px; source: row.image; image-fit: contain; accessible-role: none; }
+                    Text { width: 70px; text: row.name; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        ColorLine {
+                            label: row.first-label;
+                            colors: root.topping-colors;
+                            current: row.first;
+                            picked(i) => { root.pick-color(row.kind, 0, i); }
+                        }
+                        if row.second-label != "": ColorLine {
+                            label: row.second-label;
+                            colors: root.topping-colors;
+                            current: row.second;
+                            picked(i) => { root.pick-color(row.kind, 1, i); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 14px; }
+            Heading { text: "Change password"; }
+            HorizontalLayout {
+                alignment: start;
+                VerticalLayout {
+                    width: 320px;
+                    spacing: 12px;
+                    old := Field { label: "Current password"; secret: true; enabled: !root.password-busy; accepted => { new.take-focus(); } }
+                    new := Field { label: "New password, at least 8 characters"; secret: true; enabled: !root.password-busy; accepted => { repeated.take-focus(); } }
+                    repeated := Field { label: "Repeat new password"; secret: true; enabled: !root.password-busy; accepted => { root.submit(); } }
+                    if root.password-error != "": Text { text: root.password-error; color: Theme.danger; wrap: word-wrap; }
+                    if root.password-note != "": Text { text: root.password-note; color: Theme.speaking; wrap: word-wrap; }
+                    TextButton {
+                        text: root.password-busy ? "One moment …" : "Change password";
+                        tint: Theme.accent;
+                        enabled: !root.password-busy;
+                        clicked => { root.submit(); }
+                    }
+                    Text {
+                        text: "This signs you out on all other devices and browsers.";
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

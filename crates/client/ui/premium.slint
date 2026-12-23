@@ -1,0 +1,205 @@
+// Ein Scherz: Alle Stufen können dasselbe, gekauft wird hier nichts.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icon, Page, TextButton } from "theme.slint";
+
+struct Tier {
+    name: string,
+    price: string,
+    // Überall dieselben zehn, nur anders sortiert.
+    features: [string],
+    support: string,
+    supported: bool,
+    button: string,
+}
+
+component Check inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> included: true;
+    spacing: 8px;
+    cross-axis-alignment: start;
+    Icon {
+        width: 14px;
+        height: 18px;
+        text: root.included ? "\u{E73E}" : "\u{E711}";
+        font-size: 12px;
+        color: root.included ? Theme.speaking : Theme.danger;
+    }
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+component Card inherits Rectangle {
+    in property <Tier> tier;
+    in property <bool> best;
+    callback buy();
+    background: Theme.panel;
+    border-radius: 16px;
+    border-width: root.best ? 2px : 1px;
+    border-color: root.best ? Theme.warning : Theme.line;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: root.best ? "MOST POPULAR" : "";
+            color: Theme.warning;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        Text { text: root.tier.name; color: Theme.text; font-size: 17px; font-weight: 600; overflow: elide; }
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+            Text { text: root.tier.price; color: Theme.text; font-size: 24px; font-weight: 700; }
+            Text { text: "/ month"; color: Theme.dim; font-size: 12px; vertical-alignment: bottom; }
+        }
+        TextButton {
+            text: root.tier.button;
+            tint: root.best ? Theme.accent : Theme.raised;
+            clicked => { root.buy(); }
+        }
+        Rectangle { height: 4px; }
+        for feature in root.tier.features: Check { text: feature; }
+        Rectangle { height: 1px; background: Theme.line; }
+        Text { text: "Support offered"; color: Theme.dim; font-size: 12px; }
+        Check {
+            text: root.tier.support;
+            included: root.tier.supported;
+        }
+    }
+}
+
+export component PremiumPage inherits Page {
+    // Breiter als das Fenster, wenn es für drei Spalten zu schmal ist.
+    private property <length> wide: max(self.width, 640px);
+    private property <[Tier]> tiers: [
+        {
+            name: "Free",
+            price: "€0.00",
+            button: "Stay on Free",
+            supported: false,
+            support: "No support",
+            features: [
+                "Crystal clear voice",
+                "Unlimited messages",
+                "Noise suppression",
+                "Multiple voice channels",
+                "Push to talk",
+                "Message editing",
+                "Volume per person",
+                "Microphone test",
+                "Mute button",
+                "Dark mode",
+            ],
+        },
+        {
+            name: "Premium",
+            price: "€4.99",
+            button: "Buy Premium",
+            supported: true,
+            support: "By letter, within 4 weeks",
+            features: [
+                "Dark mode",
+                "Volume per person",
+                "Crystal clear voice",
+                "Mute button",
+                "Unlimited messages",
+                "Microphone test",
+                "Multiple voice channels",
+                "Noise suppression",
+                "Message editing",
+                "Push to talk",
+            ],
+        },
+        {
+            name: "even more Premium",
+            price: "€14.99",
+            button: "Buy even more",
+            supported: true,
+            support: "Via Skype, within 3 weeks",
+            features: [
+                "Mute button",
+                "Multiple voice channels",
+                "Message editing",
+                "Dark mode",
+                "Noise suppression",
+                "Push to talk",
+                "Unlimited messages",
+                "Volume per person",
+                "Crystal clear voice",
+                "Microphone test",
+            ],
+        },
+    ];
+    title: "Crumble Premium";
+    scroll := ScrollView {
+        vertical-stretch: 1;
+        content-width: root.wide;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: root.wide;
+            padding: 20px;
+            spacing: 16px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Find the plan that is right for you.";
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 230px;
+                    height: 32px;
+                    border-radius: 10px;
+                    background: Theme.raised;
+                    border-width: 1px;
+                    border-color: key.has-focus ? Theme.accent : transparent;
+                    clip: true;
+                    Text {
+                        x: 12px;
+                        text: "Enter premium key";
+                        color: Theme.dim;
+                        visible: key.text == "";
+                    }
+                    key := TextInput {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: 100%;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent;
+                        accessible-label: "Premium key";
+                        key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                root.close();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+                // Tut mit Absicht nichts, es gibt keine Keys.
+                TextButton { text: "Redeem"; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                for tier[i] in root.tiers: Card {
+                    // Gleich breit, egal wie lang die Texte sind.
+                    width: (root.wide - 64px) / 3;
+                    tier: tier;
+                    best: i == 1;
+                    buy => { Platform.open-url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"); }
+                }
+            }
+        }
+    }
+}
