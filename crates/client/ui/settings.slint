@@ -142,6 +142,11 @@ export component SettingsPage inherits Rectangle {
     in property <string> name;
     in property <string> server;
     in property <string> version;
+    in property <string> update-note;
+    in property <bool> update-ready;
+    in property <bool> checking;
+    callback check-update();
+    callback restart();
     callback sign-out();
     callback open-stats();
     callback open-profile();
@@ -353,7 +358,33 @@ export component SettingsPage inherits Rectangle {
                 }
                 Rectangle { height: 8px; }
                 Heading { text: "About"; }
-                Hint { text: "Crumble " + root.version; }
+                HorizontalLayout {
+                    spacing: 14px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: "Crumble " + root.version; color: Theme.text; }
+                        Hint { text: root.checking ? "Checking for updates…" : root.update-note; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: "Latest release";
+                            clicked => { Platform.open-url("https://github.com/Antrilas/Crumble/releases/latest"); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: root.update-ready ? "Restart" : "Check for updates";
+                            tint: Theme.accent;
+                            enabled: !root.checking;
+                            clicked => {
+                                if (root.update-ready) { root.restart(); } else { root.check-update(); }
+                            }
+                        }
+                    }
+                }
                 // Verlangt die Lizenz von Slint.
                 HorizontalLayout { alignment: start; AboutSlint { } }
             }

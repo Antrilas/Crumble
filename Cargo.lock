@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "opusic-c",
  "rtrb",
@@ -836,12 +836,13 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "audio",
  "aws-lc-rs",
  "bytes",
  "chrono",
+ "image",
  "protocol",
  "quinn",
  "rtrb",
@@ -2405,6 +2406,9 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -3765,7 +3769,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "postcard",
@@ -3774,6 +3778,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -4355,11 +4360,12 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
  "bytes",
+ "image",
  "protocol",
  "quinn",
  "rusqlite",
@@ -4487,6 +4493,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

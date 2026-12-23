@@ -2,6 +2,11 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod clipboard;
+mod dialogs;
+mod editor;
+mod media;
+mod pictures;
 mod preferences;
 mod profile;
 mod statistics;

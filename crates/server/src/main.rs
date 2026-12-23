@@ -98,6 +98,8 @@ fn kind_name(kind: ChannelKind) -> &'static str {
     match kind {
         ChannelKind::Text => "Text",
         ChannelKind::Voice => "Voice",
+        // Private Chats zeigt die Verwaltung nie.
+        ChannelKind::Direct => "Direkt",
     }
 }
 

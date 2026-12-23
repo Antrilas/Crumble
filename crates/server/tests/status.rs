@@ -67,6 +67,7 @@ async fn shows_measurements_but_nothing_private() {
         channel: 1,
         key: 1,
         text: "streng geheim".into(),
+        files: Vec::new(),
     })
     .await;
     let hears = |id| SpeakerReport {

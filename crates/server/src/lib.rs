@@ -2,6 +2,8 @@
 //! Textchat. Dekodiert und mischt nichts.
 
 pub mod access;
+mod files;
+mod picture;
 pub mod status;
 pub mod store;
 
@@ -14,11 +16,11 @@ use access::{Access, Refusal};
 use bytes::{Bytes, BytesMut};
 use protocol::net::{Error, Fingerprint, peer_fingerprint, read_message, write_message};
 use protocol::{
-    ChannelId, ChannelKind, ClientMessage, Login, PasswordChange, Peer, PeerId, Report,
-    ServerMessage, clean_text, closed, voice,
+    ChannelId, ChannelKind, ClientMessage, Login, MAX_FILES, PasswordChange, Peer, PeerId, Report,
+    ServerMessage, clean_post, closed, voice,
 };
 use quinn::{Connection, Endpoint, Incoming, RecvStream};
-use store::Store;
+use store::{Audience, Store};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
@@ -73,6 +75,14 @@ impl Members {
     fn tell_all(&self, message: ServerMessage) {
         for member in self.all.values() {
             let _ = member.messages.send(message.clone());
+        }
+    }
+
+    fn tell_audience(&self, audience: &Audience, message: ServerMessage) {
+        for member in self.all.values() {
+            if audience.includes(&member.peer.name) {
+                let _ = member.messages.send(message.clone());
+            }
         }
     }
 
@@ -150,6 +160,9 @@ impl Members {
 
 impl Server {
     pub fn new(access: Access, store: Store) -> Arc<Self> {
+        if let Err(e) = store.remove_leftovers() {
+            println!("Aufräumen der Dateien: {e}");
+        }
         Arc::new(Self {
             access,
             store: Mutex::new(store),
@@ -227,6 +240,13 @@ impl Server {
         Ok(())
     }
 
+    /// Sagt allen, wer den Server nutzen darf.
+    fn tell_people(&self) -> Result<(), Error> {
+        let people = self.access.users()?;
+        lock(&self.members).tell_all(ServerMessage::People(people));
+        Ok(())
+    }
+
     fn may_try(&self, address: IpAddr) -> bool {
         let mut attempts = lock(&self.attempts);
         attempts.retain(|_, (since, _)| since.elapsed() < ATTEMPT_WINDOW);
@@ -287,6 +307,7 @@ async fn handle(incoming: Incoming, server: Arc<Server>) -> Result<(), Error> {
     let (person, c) = (name.clone(), connection.clone());
     let id = with_store(&server, move |store, server| {
         let (channels, looks) = (store.channels(&person)?, store.looks()?);
+        let people = server.access.users()?;
         let mut members = lock(&server.members);
         let id = members.join(device, person.clone(), c, messages);
         let peers = members.all.values().map(|m| m.peer.clone()).collect();
@@ -296,6 +317,7 @@ async fn handle(incoming: Incoming, server: Arc<Server>) -> Result<(), Error> {
             channels,
             peers,
             looks,
+            people,
         };
         members.tell(id, welcome);
         Ok(id)
@@ -322,6 +344,7 @@ async fn handle(incoming: Incoming, server: Arc<Server>) -> Result<(), Error> {
     let result: Result<(), Error> = tokio::select! {
         r = write => r,
         r = voice => r,
+        r = files::serve(&server, &connection, id, &name) => r,
         r = requests(&server, receive, id, connection.remote_address().ip(), &name) => r,
     };
     lock(&server.members).leave(id);
@@ -381,11 +404,17 @@ fn answer(
     name: &str,
     request: ClientMessage,
 ) -> Result<(), Error> {
-    let check = |store: &Store, channel, kind| match store.has_channel(channel, kind)? {
-        true => Ok::<_, Error>(()),
-        false => Err("This channel does not exist".into()),
+    // Fremde Direktchats sehen genauso aus wie Channels, die es nicht gibt.
+    let check = |store: &Store, channel, voice| match store.audience(channel)? {
+        Some((kind, audience))
+            if (kind == ChannelKind::Voice) == voice && audience.includes(name) =>
+        {
+            Ok::<_, Error>(audience)
+        }
+        _ => Err("This channel does not exist".into()),
     };
-    let check_text = |text| clean_text(text).ok_or("The message is empty or too long");
+    let check_text =
+        |text, has_files| clean_post(text, has_files).ok_or("The message is empty or too long");
     match request {
         ClientMessage::Hello { .. } => return Err("Already signed in".into()),
         ClientMessage::ChangePassword(_) => unreachable!("siehe requests"),
@@ -399,11 +428,12 @@ fn answer(
         }
         ClientMessage::Voice { channel } => {
             if let Some(channel) = channel {
-                check(store, channel, ChannelKind::Voice)?;
+                check(store, channel, true)?;
             }
             lock(&server.members).enter_voice(id, channel);
         }
         ClientMessage::History { channel, before } => {
+            check(store, channel, false)?;
             let (messages, more) = store.history(channel, before)?;
             let history = ServerMessage::History {
                 channel,
@@ -413,11 +443,21 @@ fn answer(
             };
             lock(&server.members).tell(id, history);
         }
-        ClientMessage::Post { channel, key, text } => {
-            check(store, channel, ChannelKind::Text)?;
-            match store.post(channel, name, key, check_text(&text)?)? {
+        ClientMessage::Post {
+            channel,
+            key,
+            text,
+            files,
+        } => {
+            let audience = check(store, channel, false)?;
+            if files.len() > MAX_FILES {
+                return Err("Too many files".into());
+            }
+            let text = check_text(&text, !files.is_empty())?;
+            match store.post(channel, name, key, text, &files)? {
                 Some(message) => {
-                    lock(&server.members).tell_all(ServerMessage::Posted { key, message });
+                    let posted = ServerMessage::Posted { key, message };
+                    lock(&server.members).tell_audience(&audience, posted);
                 }
                 // Kam schon vor dem Netzabbruch an, nur die Bestätigung ging verloren.
                 None => {
@@ -428,18 +468,44 @@ fn answer(
             }
         }
         ClientMessage::Edit { id, text } => {
-            if let Some(message) = store.edit(id, name, check_text(&text)?)? {
-                lock(&server.members).tell_all(ServerMessage::Edited(message));
+            let text = check_text(&text, store.has_files(id)?)?;
+            if let Some(message) = store.edit(id, name, text)? {
+                let audience = check(store, message.channel, false)?;
+                let edited = ServerMessage::Edited(message);
+                lock(&server.members).tell_audience(&audience, edited);
             }
         }
         ClientMessage::Delete { id } => {
             if let Some(channel) = store.delete(id, name)? {
-                lock(&server.members).tell_all(ServerMessage::Deleted { channel, id });
+                let audience = check(store, channel, false)?;
+                let deleted = ServerMessage::Deleted { channel, id };
+                lock(&server.members).tell_audience(&audience, deleted);
             }
         }
         ClientMessage::Read { channel, up_to } => {
-            check(store, channel, ChannelKind::Text)?;
+            check(store, channel, false)?;
             store.read(name, channel, up_to)?;
+        }
+        ClientMessage::Direct { name: wanted } => {
+            let people = server.access.users()?;
+            // Jemand kann gerade gelöscht worden sein, das ist kein Grund zum Trennen.
+            let found = people.into_iter().find(|p| access::same(p, &wanted));
+            let Some(other) = found.filter(|p| !access::same(p, name)) else {
+                return Ok(());
+            };
+            let (channel, is_new) = store.direct(name, &other)?;
+            let theirs = store.direct(&other, name)?.0;
+            let members = lock(&server.members);
+            members.tell(id, ServerMessage::Channel(channel.clone()));
+            if is_new {
+                for (member, m) in &members.all {
+                    if m.peer.name == other {
+                        members.tell(*member, ServerMessage::Channel(theirs.clone()));
+                    } else if m.peer.name == name && *member != id {
+                        members.tell(*member, ServerMessage::Channel(channel.clone()));
+                    }
+                }
+            }
         }
         ClientMessage::SignOut => {
             let device = lock(&server.members).all.get(&id).map(|m| m.device);

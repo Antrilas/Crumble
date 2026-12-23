@@ -1,11 +1,13 @@
 //! Channels, Nachrichten und Lesestände in SQLite.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use protocol::look::Look;
 use protocol::net::Error;
-use protocol::{Channel, ChannelId, ChannelKind, Message, MessageId};
+use protocol::{Channel, ChannelId, ChannelKind, File, FileId, Message, MessageId, Picture};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::access::check_name;
@@ -18,8 +20,8 @@ const PAGE_BYTES: usize = 40_000;
 const SCHEMA: &str = "
 CREATE TABLE channels (
     id   INTEGER PRIMARY KEY,
-    kind INTEGER NOT NULL,              -- 0 Text, 1 Voice
-    name TEXT NOT NULL UNIQUE
+    kind INTEGER NOT NULL,              -- 0 Text, 1 Voice, 2 Direktchat
+    name TEXT NOT NULL UNIQUE           -- Bei Direktchats beide Personen, siehe `pair`
 ) STRICT;
 CREATE TABLE messages (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,13 +53,48 @@ CREATE TABLE looks (
 PRAGMA user_version = 2;
 ";
 
+/// Version 3 kennt Direktchats. Ältere Server würden sie allen zeigen und dürfen die Datei darum
+/// nicht mehr öffnen.
+const DIRECT: &str = "PRAGMA user_version = 3;";
+
+/// Trennt die Personen eines Direktchats. In Namen sind Steuerzeichen verboten, also ist das Paar
+/// eindeutig und nie der Name eines Channels.
+const SEPARATOR: char = '\n';
+
 const MESSAGE: &str = "SELECT id, channel, author, sent, edited, text FROM messages";
 
-pub struct Store(Connection);
+/// Version 4 kennt Dateien. Der Inhalt liegt im Ordner `dateien` unter der Nummer.
+const FILES: &str = "
+CREATE TABLE files (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    message  INTEGER REFERENCES messages(id),   -- Fehlt, bis die Nachricht gesendet ist
+    position INTEGER NOT NULL DEFAULT 0,        -- Reihenfolge in der Nachricht
+    owner    TEXT NOT NULL,
+    added    INTEGER NOT NULL,                  -- Millisekunden seit 1970
+    name     TEXT NOT NULL,
+    size     INTEGER NOT NULL,
+    width    INTEGER,                           -- Nur bei Bildern
+    height   INTEGER,
+    animated INTEGER NOT NULL
+) STRICT;
+CREATE INDEX files_by_message ON files(message);
+PRAGMA user_version = 4;
+";
+
+/// So viel Platz dürfen alle Dateien zusammen belegen.
+const MAX_STORAGE: i64 = 30_000_000_000;
+/// So lange bleibt eine hochgeladene Datei liegen, deren Nachricht nie kam.
+const UNUSED_MS: i64 = 24 * 60 * 60 * 1000;
+
+pub struct Store {
+    db: Connection,
+    files: PathBuf,
+}
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, Error> {
-        std::fs::create_dir_all(dir)?;
+        let files = dir.join("dateien");
+        fs::create_dir_all(&files)?;
         let mut db = Connection::open(dir.join("chat.db"))?;
         // Die Verwaltung öffnet die Datei auch, während der Server läuft.
         db.busy_timeout(Duration::from_secs(5))?;
@@ -67,22 +104,20 @@ impl Store {
         // Gelöschte Nachrichten auch in der Datei überschreiben.
         db.pragma_update(None, "secure_delete", true)?;
         let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        match transaction.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? {
-            0 => {
-                transaction.execute_batch(SCHEMA)?;
-                transaction.execute_batch(LOOKS)?;
-            }
-            1 => transaction.execute_batch(LOOKS)?,
-            2 => {}
-            _ => return Err("The database is from a newer version".into()),
+        let steps = [SCHEMA, LOOKS, DIRECT, FILES];
+        let version =
+            transaction.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
+        let missing = steps.get(version as usize..);
+        for step in missing.ok_or("The database is from a newer version")? {
+            transaction.execute_batch(step)?;
         }
         transaction.commit()?;
-        Ok(Self(db))
+        Ok(Self { db, files })
     }
 
     pub fn add_channel(&self, kind: ChannelKind, name: &str) -> Result<(), Error> {
         let name = check_name(name)?;
-        let added = self.0.execute(
+        let added = self.db.execute(
             "INSERT OR IGNORE INTO channels (kind, name) VALUES (?, ?)",
             params![kind as u8, name],
         )?;
@@ -94,8 +129,8 @@ impl Store {
 
     pub fn rename_channel(&self, old: &str, new: &str) -> Result<(), Error> {
         let new = check_name(new)?;
-        let changed = self.0.execute(
-            "UPDATE OR IGNORE channels SET name = ? WHERE name = ?",
+        let changed = self.db.execute(
+            "UPDATE OR IGNORE channels SET name = ? WHERE name = ? AND kind != 2",
             [new, old.trim()],
         )?;
         if changed == 0 {
@@ -104,9 +139,9 @@ impl Store {
         Ok(())
     }
 
-    /// Alle Channels mit dem Lesestand einer Person.
+    /// Alle Channels und die eigenen Direktchats mit dem Lesestand einer Person.
     pub fn channels(&self, person: &str) -> Result<Vec<Channel>, Error> {
-        let mut query = self.0.prepare_cached(
+        let mut query = self.db.prepare_cached(
             "SELECT id, kind, name,
                     (SELECT ifnull(max(m.id), 0) FROM messages m WHERE m.channel = c.id),
                     (SELECT ifnull(max(r.up_to), 0) FROM reads r
@@ -116,20 +151,51 @@ impl Store {
         let channels = query.query_map([person], |r| {
             Ok(Channel {
                 id: r.get(0)?,
-                kind: match r.get::<_, u8>(1)? {
-                    0 => ChannelKind::Text,
-                    _ => ChannelKind::Voice,
-                },
+                kind: kind(r.get(1)?),
                 name: r.get(2)?,
                 latest: r.get(3)?,
                 read: r.get(4)?,
             })
         })?;
-        Ok(channels.collect::<Result<_, _>>()?)
+        let mut channels = channels.collect::<Result<Vec<_>, _>>()?;
+        channels.retain_mut(|c| {
+            if c.kind != ChannelKind::Direct {
+                return true;
+            }
+            let Some(other) = other(&c.name, person).map(str::to_owned) else {
+                return false;
+            };
+            c.name = other;
+            true
+        });
+        Ok(channels)
+    }
+
+    /// Der Direktchat zweier Personen aus Sicht der ersten, und ob er neu ist.
+    pub fn direct(&self, person: &str, other: &str) -> Result<(Channel, bool), Error> {
+        let added = self.db.execute(
+            "INSERT OR IGNORE INTO channels (kind, name) VALUES (2, ?)",
+            [pair(person, other)],
+        )?;
+        let mut channels = self.channels(person)?.into_iter();
+        let channel = channels.find(|c| c.kind == ChannelKind::Direct && c.name == other);
+        Ok((channel.ok_or("The chat could not be created")?, added > 0))
+    }
+
+    /// Wer einen Channel sehen darf. `None`, wenn es ihn nicht gibt.
+    pub fn audience(&self, id: ChannelId) -> Result<Option<(ChannelKind, Audience)>, Error> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT kind, name FROM channels WHERE id = ?")?;
+        let found = query.query_row([id], |r| Ok((kind(r.get(0)?), r.get::<_, String>(1)?)));
+        Ok(found.optional()?.map(|(kind, name)| match kind {
+            ChannelKind::Direct => (kind, Audience::Pair(name)),
+            _ => (kind, Audience::Everyone),
+        }))
     }
 
     pub fn looks(&self) -> Result<Vec<(String, Look)>, Error> {
-        let mut query = self.0.prepare_cached("SELECT person, look FROM looks")?;
+        let mut query = self.db.prepare_cached("SELECT person, look FROM looks")?;
         let looks = query.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
         let looks = looks.map(|row| {
             let (person, look) = row?;
@@ -139,18 +205,11 @@ impl Store {
     }
 
     pub fn set_look(&self, person: &str, look: &Look) -> Result<(), Error> {
-        self.0.execute(
+        self.db.execute(
             "INSERT OR REPLACE INTO looks (person, look) VALUES (?, ?)",
             [person, &serde_json::to_string(look)?],
         )?;
         Ok(())
-    }
-
-    pub fn has_channel(&self, id: ChannelId, kind: ChannelKind) -> Result<bool, Error> {
-        let mut query = self
-            .0
-            .prepare_cached("SELECT 1 FROM channels WHERE id = ? AND kind = ?")?;
-        Ok(query.exists(params![id, kind as u8])?)
     }
 
     /// Die neuesten Nachrichten vor `before`, älteste zuerst, und ob es noch ältere gibt.
@@ -159,7 +218,7 @@ impl Store {
         channel: ChannelId,
         before: Option<MessageId>,
     ) -> Result<(Vec<Message>, bool), Error> {
-        let mut query = self.0.prepare_cached(&format!(
+        let mut query = self.db.prepare_cached(&format!(
             "{MESSAGE} WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT ?"
         ))?;
         let before = before.unwrap_or(MessageId::MAX);
@@ -170,8 +229,14 @@ impl Store {
                 more = true;
                 break;
             }
-            let message = read(row)?;
+            let mut message = read(row)?;
+            message.files = self.files_of(message.id)?;
             bytes += message.text.len();
+            bytes += message
+                .files
+                .iter()
+                .map(|f| f.name.len() + 40)
+                .sum::<usize>();
             messages.push(message);
         }
         messages.reverse();
@@ -186,10 +251,10 @@ impl Store {
         author: &str,
         key: i64,
         text: &str,
+        files: &[FileId],
     ) -> Result<Option<Message>, Error> {
-        let sent = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
-        let sent = sent.as_millis() as i64;
-        let transaction = self.0.transaction()?;
+        let sent = now()?;
+        let transaction = self.db.transaction()?;
         let added = transaction
             .prepare_cached(
                 "INSERT INTO messages (channel, author, key, sent, text) VALUES (?, ?, ?, ?, ?)
@@ -200,6 +265,15 @@ impl Store {
             return Ok(None);
         }
         let id = transaction.last_insert_rowid();
+        for (position, file) in files.iter().enumerate() {
+            // Nur eigene, und jede nur einmal.
+            transaction
+                .prepare_cached(
+                    "UPDATE files SET message = ?, position = ?
+                     WHERE id = ? AND owner = ? AND message IS NULL",
+                )?
+                .execute(params![id, position as i64, file, author])?;
+        }
         mark_read(&transaction, author, channel, id)?;
         transaction.commit()?;
         Ok(Some(Message {
@@ -209,39 +283,236 @@ impl Store {
             sent,
             edited: false,
             text: text.to_owned(),
+            files: self.files_of(id)?,
         }))
     }
 
     pub fn find(&self, author: &str, key: i64) -> Result<Option<Message>, Error> {
         let mut query = self
-            .0
+            .db
             .prepare_cached(&format!("{MESSAGE} WHERE author = ? AND key = ?"))?;
-        Ok(query.query_row(params![author, key], read).optional()?)
+        let message = query.query_row(params![author, key], read).optional()?;
+        self.with_files(message)
     }
 
     /// `None`, wenn es die Nachricht nicht (mehr) gibt oder sie jemand anderem gehört.
     pub fn edit(&self, id: MessageId, author: &str, text: &str) -> Result<Option<Message>, Error> {
-        let mut query = self.0.prepare_cached(
+        let mut query = self.db.prepare_cached(
             "UPDATE messages SET text = ?, edited = 1 WHERE id = ? AND author = ?
              RETURNING id, channel, author, sent, edited, text",
         )?;
-        Ok(query
-            .query_row(params![text, id, author], read)
-            .optional()?)
+        let message = query.query_row(params![text, id, author], read);
+        self.with_files(message.optional()?)
     }
 
     /// Liefert den Channel der gelöschten Nachricht, sonst `None` wie bei `edit`.
-    pub fn delete(&self, id: MessageId, author: &str) -> Result<Option<ChannelId>, Error> {
+    /// Die Dateien verschwinden mit.
+    pub fn delete(&mut self, id: MessageId, author: &str) -> Result<Option<ChannelId>, Error> {
+        let files = self.files_of(id)?;
+        let transaction = self.db.transaction()?;
+        let find = "SELECT channel FROM messages WHERE id = ? AND author = ?";
+        let found = transaction.query_row(find, params![id, author], |r| r.get(0));
+        let Some(channel) = found.optional()? else {
+            return Ok(None);
+        };
+        transaction.execute("DELETE FROM files WHERE message = ?", [id])?;
+        transaction.execute("DELETE FROM messages WHERE id = ?", [id])?;
+        transaction.commit()?;
+        for file in files {
+            self.erase(file.id);
+        }
+        Ok(Some(channel))
+    }
+
+    fn with_files(&self, message: Option<Message>) -> Result<Option<Message>, Error> {
+        let Some(mut message) = message else {
+            return Ok(None);
+        };
+        message.files = self.files_of(message.id)?;
+        Ok(Some(message))
+    }
+
+    fn files_of(&self, message: MessageId) -> Result<Vec<File>, Error> {
+        let mut query = self.db.prepare_cached(
+            "SELECT id, name, size, width, height, animated FROM files
+             WHERE message = ? ORDER BY position",
+        )?;
+        let files = query.query_map([message], |r| {
+            let (width, height): (Option<u32>, Option<u32>) = (r.get(3)?, r.get(4)?);
+            let animated = r.get(5)?;
+            Ok(File {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                size: r.get::<_, i64>(2)? as u64,
+                picture: width.zip(height).map(|(width, height)| Picture {
+                    width,
+                    height,
+                    animated,
+                }),
+            })
+        })?;
+        Ok(files.collect::<Result<_, _>>()?)
+    }
+
+    pub fn has_files(&self, message: MessageId) -> Result<bool, Error> {
+        Ok(!self.files_of(message)?.is_empty())
+    }
+
+    fn path(&self, id: FileId) -> PathBuf {
+        self.files.join(id.to_string())
+    }
+
+    fn preview_path(&self, id: FileId) -> PathBuf {
+        self.files.join(format!("{id}-klein"))
+    }
+
+    pub fn temporary_file(&self, number: u64) -> PathBuf {
+        self.files.join(format!("neu-{number}"))
+    }
+
+    fn erase(&self, id: FileId) {
+        let _ = fs::remove_file(self.path(id));
+        let _ = fs::remove_file(self.preview_path(id));
+    }
+
+    /// Löscht, was nie gesendet wurde. Fehler, wenn eine weitere Datei nicht mehr passt.
+    pub fn make_room(&self, size: u64) -> Result<(), Error> {
         let mut query = self
-            .0
-            .prepare_cached("DELETE FROM messages WHERE id = ? AND author = ? RETURNING channel")?;
-        Ok(query
-            .query_row(params![id, author], |r| r.get(0))
-            .optional()?)
+            .db
+            .prepare_cached("DELETE FROM files WHERE message IS NULL AND added < ? RETURNING id")?;
+        let unused = query.query_map([now()? - UNUSED_MS], |r| r.get(0))?;
+        for id in unused.collect::<Result<Vec<_>, _>>()? {
+            self.erase(id);
+        }
+        let sum = "SELECT ifnull(sum(size), 0) FROM files";
+        let used: i64 = self.db.query_row(sum, [], |r| r.get(0))?;
+        if used + size as i64 > MAX_STORAGE {
+            return Err("There is no space left on the server".into());
+        }
+        Ok(())
+    }
+
+    /// Räumt nach einem Absturz auf. Nur beim Start des Servers, sonst träfe es laufende Uploads.
+    pub fn remove_leftovers(&self) -> Result<(), Error> {
+        let mut query = self.db.prepare("SELECT id FROM files")?;
+        let known = query.query_map([], |r| r.get(0))?;
+        let known: HashSet<FileId> = known.collect::<Result<_, _>>()?;
+        for entry in fs::read_dir(&self.files)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let id = name.strip_suffix("-klein").unwrap_or(&name).parse();
+            if !id.is_ok_and(|id| known.contains(&id)) {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Übernimmt eine fertig empfangene Datei und vergibt ihre Nummer.
+    pub fn add_file(
+        &mut self,
+        owner: &str,
+        mut file: File,
+        content: &Path,
+        preview: Option<&[u8]>,
+    ) -> Result<File, Error> {
+        let (path, picture) = (self.files.clone(), file.picture);
+        let transaction = self.db.transaction()?;
+        transaction.execute(
+            "INSERT INTO files (owner, added, name, size, width, height, animated)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![
+                owner,
+                now()?,
+                file.name,
+                file.size as i64,
+                picture.map(|p| p.width),
+                picture.map(|p| p.height),
+                picture.is_some_and(|p| p.animated),
+            ],
+        )?;
+        file.id = transaction.last_insert_rowid();
+        if let Some(preview) = preview {
+            fs::write(path.join(format!("{}-klein", file.id)), preview)?;
+        }
+        fs::rename(content, path.join(file.id.to_string()))?;
+        transaction.commit()?;
+        Ok(file)
+    }
+
+    /// Wo eine Datei liegt. `None`, wenn es sie nicht gibt oder die Person sie nicht sehen darf.
+    pub fn file_for(
+        &self,
+        person: &str,
+        id: FileId,
+        preview: bool,
+    ) -> Result<Option<PathBuf>, Error> {
+        let mut query = self.db.prepare_cached(
+            "SELECT f.owner, m.channel FROM files f LEFT JOIN messages m ON m.id = f.message
+             WHERE f.id = ?",
+        )?;
+        let found = query.query_row([id], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)));
+        let allowed = match found.optional()? {
+            None => false,
+            Some((owner, None)) => owner == person,
+            Some((_, Some(channel))) => {
+                let audience = self.audience(channel)?;
+                audience.is_some_and(|(_, a)| a.includes(person))
+            }
+        };
+        let small = self.preview_path(id);
+        Ok(allowed.then(|| match preview && small.exists() {
+            true => small,
+            false => self.path(id),
+        }))
     }
 
     pub fn read(&self, person: &str, channel: ChannelId, up_to: MessageId) -> Result<(), Error> {
-        Ok(mark_read(&self.0, person, channel, up_to)?)
+        Ok(mark_read(&self.db, person, channel, up_to)?)
+    }
+}
+
+/// Millisekunden seit 1970.
+fn now() -> Result<i64, Error> {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
+    Ok(now.as_millis() as i64)
+}
+
+/// Wer die Nachrichten eines Channels sehen darf.
+#[derive(Debug, PartialEq)]
+pub enum Audience {
+    Everyone,
+    /// Das Paar, wie es in der Datenbank steht.
+    Pair(String),
+}
+
+impl Audience {
+    pub fn includes(&self, person: &str) -> bool {
+        match self {
+            Self::Everyone => true,
+            Self::Pair(pair) => other(pair, person).is_some(),
+        }
+    }
+}
+
+fn pair(a: &str, b: &str) -> String {
+    format!("{}{SEPARATOR}{}", a.min(b), a.max(b))
+}
+
+/// Die andere Person eines Direktchats. `None`, wenn `person` nicht dazugehört.
+fn other<'a>(pair: &'a str, person: &str) -> Option<&'a str> {
+    match pair.split_once(SEPARATOR)? {
+        (a, b) if a == person => Some(b),
+        (a, b) if b == person => Some(a),
+        _ => None,
+    }
+}
+
+fn kind(number: u8) -> ChannelKind {
+    match number {
+        0 => ChannelKind::Text,
+        1 => ChannelKind::Voice,
+        _ => ChannelKind::Direct,
     }
 }
 
@@ -267,5 +538,7 @@ fn read(row: &Row) -> rusqlite::Result<Message> {
         sent: row.get(3)?,
         edited: row.get(4)?,
         text: row.get(5)?,
+        // Kommen aus einer eigenen Tabelle.
+        files: Vec::new(),
     })
 }

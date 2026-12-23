@@ -228,6 +228,34 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
+/// So viele Dateien überträgt eine Verbindung gleichzeitig.
+const MAX_TRANSFERS: u32 = 6;
+/// Dateien warten, solange Nachrichten zu senden sind. Sprache geht ohnehin vor.
+pub const FILE_PRIORITY: i32 = -1;
+
+/// Hält beim Übertragen von Dateien eine Geschwindigkeit ein. Ohne Bremse füllte sich die
+/// Warteschlange im Router, und die Sprache käme zu spät.
+#[derive(Default)]
+pub struct Pace {
+    /// Frühester Zeitpunkt für das nächste Stück.
+    next: Option<Instant>,
+}
+
+impl Pace {
+    /// Nach jedem Stück aufrufen, mit der Grenze in Bytes pro Sekunde.
+    pub async fn wait(&mut self, bytes: usize, limit: Option<u32>) {
+        let Some(limit) = limit else {
+            self.next = None;
+            return;
+        };
+        let now = Instant::now();
+        let next = self.next.unwrap_or(now).max(now);
+        let next = next + Duration::from_secs_f64(bytes as f64 / limit as f64);
+        self.next = Some(next);
+        tokio::time::sleep_until(next.into()).await;
+    }
+}
+
 fn transport() -> TransportConfig {
     let mut t = TransportConfig::default();
     t.max_idle_timeout(Some(
@@ -239,7 +267,7 @@ fn transport() -> TransportConfig {
     .congestion_controller_factory(Arc::new(VoiceFriendly))
     .datagram_receive_buffer_size(Some(64 * 1024))
     .max_concurrent_uni_streams(0u32.into())
-    .max_concurrent_bidi_streams(1u32.into());
+    .max_concurrent_bidi_streams((1 + MAX_TRANSFERS).into());
     t
 }
 

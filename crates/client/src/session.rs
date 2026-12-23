@@ -9,15 +9,16 @@ use std::time::Duration;
 use audio::mic::MicSettings;
 use bytes::Bytes;
 use protocol::net::{Error, read_message, write_message};
-use protocol::{ChannelId, ClientMessage, Peer, PeerId, ServerMessage};
+use protocol::{ChannelId, ClientMessage, File, FileId, Peer, PeerId, ServerMessage};
 use quinn::Connection;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::sleep;
 
 use crate::call::{Call, Line, half_rtt_hns};
 use crate::engine::SharedMic;
 use crate::link::{Failure, Link, Server};
+use crate::transfer::{self, Source, Step};
 use crate::{AudioOptions, BadNetwork, Random, stats};
 
 /// Abstand der Messwerte für den Server in Sekunden.
@@ -39,6 +40,11 @@ pub enum Event {
     Offline(Failure),
     /// Mikrofon oder Ausgabe funktionieren nicht, das Gespräch ist beendet.
     VoiceFailed(String),
+    /// Endet die Verbindung vorher, kommt zu Dateien nichts mehr.
+    Upload(u64, Step<File>),
+    /// Inhalt einer Datei oder ihrer Vorschau.
+    Loaded(FileId, bool, Result<Vec<u8>, String>),
+    Saved(FileId, Step<PathBuf>),
 }
 
 enum Command {
@@ -48,6 +54,10 @@ enum Command {
     Devices(Option<String>, Option<String>),
     Volume(String, f32),
     Retry,
+    Upload(u64, String, Source),
+    Cancel(u64),
+    Load(FileId, bool),
+    Save(FileId, PathBuf),
 }
 
 #[derive(Default)]
@@ -119,6 +129,23 @@ impl Session {
 
     pub fn set_volume(&self, name: String, gain: f32) {
         let _ = self.commands.send(Command::Volume(name, gain));
+    }
+
+    /// `key` kommt in den Meldungen dazu zurück.
+    pub fn upload(&self, key: u64, name: String, source: Source) {
+        let _ = self.commands.send(Command::Upload(key, name, source));
+    }
+
+    pub fn cancel(&self, key: u64) {
+        let _ = self.commands.send(Command::Cancel(key));
+    }
+
+    pub fn load(&self, id: FileId, preview: bool) {
+        let _ = self.commands.send(Command::Load(id, preview));
+    }
+
+    pub fn save(&self, id: FileId, path: PathBuf) {
+        let _ = self.commands.send(Command::Save(id, path));
     }
 
     /// Sofort neu verbinden, statt zu warten.
@@ -220,7 +247,12 @@ impl Worker {
                     }
                     Command::Volume(name, gain) => self.change_volume(name, gain),
                     // Ohne Verbindung nicht möglich.
-                    Command::Voice(Some(_)) | Command::Send(_) => {}
+                    Command::Voice(Some(_))
+                    | Command::Send(_)
+                    | Command::Upload(..)
+                    | Command::Cancel(_)
+                    | Command::Load(..)
+                    | Command::Save(..) => {}
                 },
             }
         }
@@ -279,6 +311,8 @@ impl Worker {
             let _ = outbox.send(ClientMessage::Voice { channel });
         }
 
+        let (events, mut transfers) = unbounded_channel::<Event>();
+        let mut uploads: HashMap<u64, AbortHandle> = HashMap::new();
         let mut ticks = 0u32;
         let mut check = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -300,6 +334,12 @@ impl Worker {
                     }
                     (self.on_event)(Event::Message(message));
                 }
+                Some(event) = transfers.recv() => {
+                    if let Event::Upload(key, Step::Done(_) | Step::Failed(_)) = &event {
+                        uploads.remove(key);
+                    }
+                    (self.on_event)(event);
+                }
                 command = self.commands.recv() => match command {
                     None => {
                         connection.close(0u32.into(), b"");
@@ -314,6 +354,50 @@ impl Worker {
                         self.change_devices(input, output).await;
                     }
                     Some(Command::Volume(name, gain)) => self.change_volume(name, gain),
+                    Some(Command::Upload(key, name, source)) => {
+                        let (c, shared) = (connection.clone(), self.shared.clone());
+                        let events = events.clone();
+                        let task = tasks.spawn(async move {
+                            let report = |step| {
+                                let _ = events.send(Event::Upload(key, step));
+                            };
+                            let in_call = || lock(&shared.call).is_some();
+                            let progress = |percent| report(Step::Progress(percent));
+                            let file = transfer::upload(c, name, source, in_call, progress);
+                            report(match file.await {
+                                Ok(file) => Step::Done(file),
+                                Err(e) => Step::Failed(e.to_string()),
+                            });
+                        });
+                        uploads.insert(key, task);
+                    }
+                    Some(Command::Cancel(key)) => {
+                        if let Some(task) = uploads.remove(&key) {
+                            task.abort();
+                        }
+                    }
+                    Some(Command::Load(id, preview)) => {
+                        let (c, events) = (connection.clone(), events.clone());
+                        tasks.spawn(async move {
+                            let data = transfer::load(c, id, preview).await;
+                            let data = data.map_err(|e| e.to_string());
+                            let _ = events.send(Event::Loaded(id, preview, data));
+                        });
+                    }
+                    Some(Command::Save(id, path)) => {
+                        let (c, events) = (connection.clone(), events.clone());
+                        tasks.spawn(async move {
+                            let report = |step| {
+                                let _ = events.send(Event::Saved(id, step));
+                            };
+                            let progress = |percent| report(Step::Progress(percent));
+                            let saved = transfer::save(c, id, &path, progress).await;
+                            report(match saved {
+                                Ok(()) => Step::Done(path),
+                                Err(e) => Step::Failed(e.to_string()),
+                            });
+                        });
+                    }
                     Some(Command::Voice(channel)) => {
                         let channel = match channel {
                             Some(_) if self.pick_up().await => channel,
@@ -332,6 +416,7 @@ impl Worker {
                         let _ = outbox.send(ClientMessage::Voice { channel: None });
                     }
                     ticks += 1;
+                    while tasks.try_join_next().is_some() {}
                     if ticks.is_multiple_of(REPORT_TICKS)
                         && let Some(call) = &*lock(&self.shared.call)
                     {

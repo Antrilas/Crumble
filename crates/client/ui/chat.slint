@@ -3,6 +3,15 @@ import { Theme, Icon, IconButton, TextButton, Avatar } from "theme.slint";
 
 export enum ChatKind { day, new, message, pending }
 
+export struct Format {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    heading: bool,
+    bullets: bool,
+    numbers: bool,
+}
+
 export struct ChatRow {
     kind: ChatKind,
     id: int,
@@ -10,12 +19,42 @@ export struct ChatRow {
     cookie: image,
     time: string,
     text: styled-text,
-    // Derselbe Text für Bildschirmleser.
+    // Die ganze Nachricht als Markdown.
     plain: string,
+    // Stufe der Überschrift, 0 ist normaler Text.
+    heading: int,
+    // Eine Nachricht kann aus mehreren Zeilen bestehen.
+    first: bool,
+    last: bool,
     edited: bool,
     own: bool,
     // Mit Bild, Name und Uhrzeit.
     head: bool,
+    // Eine Datei statt Text. Die Nummer ist 0, solange sie hochlädt.
+    attached: bool,
+    file: int,
+    file-name: string,
+    file-note: string,
+    is-picture: bool,
+    picture: image,
+    // Größte Anzeige in logischen Pixeln.
+    picture-width: float,
+    picture-height: float,
+    loaded: bool,
+    animated: bool,
+    // Bewegt sich erst in der Vollansicht.
+    still: bool,
+}
+
+export struct Attachment {
+    key: int,
+    name: string,
+    note: string,
+    failed: bool,
+    // 0 bis 1.
+    progress: float,
+    has-picture: bool,
+    picture: image,
 }
 
 component Line inherits Rectangle {
@@ -39,17 +78,35 @@ component Row inherits Rectangle {
     in property <bool> marked;
     callback edit();
     callback delete();
+    callback copy();
+    callback menu();
+    callback wanted();
+    callback open();
+    callback save();
+    private property <length> media-width: root.item.is-picture ? min(root.item.picture-width * 1px, root.width - 94px) : min(360px, root.width - 94px);
+    private property <length> media-height: root.item.is-picture ? root.media-width * (root.item.picture-height / max(1, root.item.picture-width)) : 54px;
     private property <bool> is-line: root.item.kind == ChatKind.day || root.item.kind == ChatKind.new;
-    private property <string> note: root.item.edited ? "edited" : root.item.kind == ChatKind.pending ? "sending …" : "";
-    private property <length> text-y: root.item.head ? 30px : 2px;
-    height: root.is-line ? 34px : root.text-y + body.preferred-height + (root.note != "" ? 17px : 0px) + 3px;
+    private property <string> note: root.item.edited ? "edited" : root.item.kind == ChatKind.pending && root.item.last ? "sending …" : "";
+    private property <length> text-y: root.item.head ? 30px : root.item.heading > 0 ? 8px : root.item.attached ? 4px : root.item.first ? 2px : 0px;
+    height: root.is-line ? 34px : root.text-y + (root.item.attached ? root.media-height + 5px : body.preferred-height) + (root.note != "" ? 17px : 0px) + 3px;
     background: root.marked ? Theme.warning.with-alpha(0.12) : hover.has-hover && !root.is-line ? Theme.hover : transparent;
 
-    hover := TouchArea { }
+    // Meldet sich nur, solange die Zeile zu sehen ist.
+    Timer {
+        interval: 200ms;
+        running: root.item.is-picture && root.item.file != 0 && (!root.item.loaded || root.item.animated);
+        triggered => { root.wanted(); }
+    }
+    hover := TouchArea {
+        pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.menu(); }
+        }
+    }
     ContextMenuArea {
         enabled: !root.is-line;
         Menu {
-            MenuItem { title: "Copy"; activated => { body.select-all(); body.copy(); body.clear-selection(); } }
+            if root.item.attached && root.item.file != 0: MenuItem { title: "Save as …"; enabled: root.online; activated => { root.save(); } }
+            if root.item.plain != "": MenuItem { title: "Copy text"; activated => { root.copy(); } }
             if root.item.own && root.item.kind == ChatKind.message: MenuItem { title: "Edit"; enabled: root.online; activated => { root.edit(); } }
             if root.item.own && root.item.kind == ChatKind.message: MenuItem { title: "Delete"; enabled: root.online; activated => { root.delete(); } }
         }
@@ -60,12 +117,63 @@ component Row inherits Rectangle {
             height: self.preferred-height;
             text: root.item.text;
             default-color: Theme.text;
+            default-font-size: root.item.heading == 1 ? 22px : root.item.heading == 2 ? 19px : root.item.heading == 3 ? 16px : 14px;
+            link-color: #7db1ff;
+            link-clicked(url) => { Platform.open-url(url); }
             selectable: true;
             selection-background-color: Theme.accent;
             selection-foreground-color: white;
             opacity: root.item.kind == ChatKind.pending ? 0.5 : 1;
             accessible-role: text;
             accessible-label: root.item.plain;
+            visible: !root.item.attached;
+        }
+        if root.item.attached: Rectangle {
+            x: 70px;
+            y: root.text-y;
+            width: root.media-width;
+            height: root.media-height;
+            border-radius: 12px;
+            clip: true;
+            background: root.item.is-picture && root.item.loaded ? transparent : touch.has-hover ? Theme.raised.brighter(15%) : Theme.raised;
+            opacity: root.item.kind == ChatKind.pending ? 0.6 : 1;
+            accessible-role: button;
+            accessible-label: root.item.file-name;
+            accessible-action-default => { root.open(); }
+            touch := TouchArea {
+                enabled: root.item.file != 0;
+                mouse-cursor: pointer;
+                clicked => { root.open(); }
+            }
+            if root.item.is-picture && root.item.loaded: Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.picture;
+                image-fit: fill;
+                image-rendering: smooth;
+                accessible-role: none;
+            }
+            if root.item.is-picture && root.item.loaded && root.item.still: Rectangle {
+                width: 46px;
+                height: 26px;
+                border-radius: 13px;
+                background: #000000aa;
+                Text { text: "GIF"; color: white; font-size: 12px; font-weight: 700; }
+            }
+            if root.item.is-picture && !root.item.loaded: Icon { text: "\u{EB9F}"; font-size: 22px; }
+            if !root.item.is-picture: HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
+                Icon { text: "\u{E8A5}"; font-size: 22px; color: Theme.cookie; }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: root.item.file-name; color: Theme.text; overflow: elide; }
+                    Text { text: root.item.file-note; color: Theme.dim; font-size: 12px; overflow: elide; }
+                }
+                if root.item.file != 0: Icon { text: "\u{E896}"; }
+            }
         }
     }
     if root.is-line: Line {
@@ -87,7 +195,7 @@ component Row inherits Rectangle {
         Text { text: root.item.author; color: Theme.cookie; font-weight: 600; vertical-alignment: bottom; }
         Text { text: root.item.time; color: Theme.dim; font-size: 12px; vertical-alignment: bottom; }
     }
-    if !root.item.head && !root.is-line && hover.has-hover: Text {
+    if !root.item.head && root.item.first && !root.is-line && hover.has-hover: Text {
         x: 20px;
         y: 5px;
         width: 36px;
@@ -105,8 +213,37 @@ component Row inherits Rectangle {
     }
 }
 
+component FormatButton inherits Rectangle {
+    in property <string> label;
+    in property <string> text;
+    in property <string> icon;
+    in property <int> weight: 400;
+    in property <bool> slanted;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked <=> touch.clicked;
+    width: 28px;
+    border-radius: 7px;
+    background: root.active && root.enabled ? Theme.accent : touch.has-hover && root.enabled ? Theme.selected : transparent;
+    opacity: root.enabled ? 1 : 0.35;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; }
+    Text {
+        text: root.icon != "" ? root.icon : root.text;
+        font-family: root.icon != "" ? "Segoe MDL2 Assets" : "Segoe UI";
+        font-weight: root.weight;
+        font-italic: root.slanted;
+        font-size: 13px;
+        color: root.active ? white : Theme.dim;
+    }
+}
+
 export component Chat inherits Rectangle {
     in property <string> title;
+    // Direktchat, der Titel ist dann eine Person.
+    in property <bool> direct;
     in property <[ChatRow]> rows;
     in property <bool> online;
     in property <bool> loaded;
@@ -124,14 +261,77 @@ export component Chat inherits Rectangle {
     callback delete(int);
     callback load-older();
     callback retry();
+    // Das formatierte Schreibfeld liegt als eigenes Fenster darüber, siehe `editor.rs`.
+    in property <bool> rich-available;
+    in property <length> rich-height: 20px;
+    in property <bool> covered;
+    in property <Format> format;
+    // Stattdessen das Markdown selbst bearbeiten.
+    private property <bool> source;
+    private property <bool> rich: root.rich-available && !root.source;
+    private property <length> chips: root.attachments.length > 0 ? 62px : 0px;
+    // Ein Menü im Fenster würde vom Schreibfeld verdeckt.
+    private property <bool> menu-open;
+    private property <bool> rich-shown: root.rich && !root.covered && !root.menu-open;
+    changed rich-shown => { root.place-editor(); }
+    callback editor-moved(float, float, float, float, bool);
+    callback load-rich(string);
+    pure callback read-rich() -> string;
+    callback focus-rich();
+    callback apply-format(int);
+    callback copy-message(string);
+    in property <[Attachment]> attachments;
+    // Jemand zieht gerade Dateien über das Fenster.
+    in property <bool> dropping;
+    callback choose-files();
+    callback remove-attachment(int);
+    callback paste-files() -> bool;
+    callback wanted(int);
+    callback open-file(int);
+    callback save-file(int);
     background: Theme.background;
 
     public function begin-edit(id: int, text: string) {
         root.deleting = 0;
         root.editing = id;
-        input.text = text;
-        input.focus();
+        root.set-text(text);
+        root.focus-input();
         input.set-selection-offsets(100000, 100000);
+    }
+    public function submit-text(text: string) {
+        if root.submit(root.editing, text) {
+            root.editing = 0;
+            root.set-text("");
+        }
+    }
+    public function cancel-edit() {
+        root.stop-editing();
+        root.deleting = 0;
+    }
+    public function edit-last-own() {
+        if root.online { root.edit-last(); }
+    }
+    public function place-editor() {
+        root.editor-moved(area.absolute-position.x / 1px, area.absolute-position.y / 1px, area.width / 1px, area.height / 1px, root.rich && !root.covered && !root.menu-open);
+    }
+    function set-text(text: string) {
+        input.text = text;
+        root.load-rich(text);
+    }
+    /// Eine Nachricht ließ sich nicht senden, ihr Text kommt vor den angefangenen.
+    public function restore-text(text: string) {
+        input.text = root.rich ? root.read-rich() : input.text;
+        root.set-text(text + (text != "" && input.text != "" ? "\n" : "") + input.text);
+    }
+    function toggle-source() {
+        if root.rich {
+            input.text = root.read-rich();
+            root.source = true;
+        } else {
+            root.load-rich(input.text);
+            root.source = false;
+        }
+        root.focus-input();
     }
     public function show-end() {
         root.at-end = true;
@@ -143,15 +343,15 @@ export component Chat inherits Rectangle {
     public function reset() {
         root.stop-editing();
         root.deleting = 0;
-        input.focus();
+        root.focus-input();
     }
     public function focus-input() {
-        input.focus();
+        if root.rich { root.focus-rich(); } else { input.focus(); }
     }
     function stop-editing() {
         if root.editing != 0 {
             root.editing = 0;
-            input.text = "";
+            root.set-text("");
         }
     }
 
@@ -161,7 +361,7 @@ export component Chat inherits Rectangle {
             HorizontalLayout {
                 padding-left: 20px;
                 spacing: 8px;
-                Text { text: "#"; color: Theme.dim; font-size: 19px; vertical-alignment: center; }
+                if !root.direct: Text { text: "#"; color: Theme.dim; font-size: 19px; vertical-alignment: center; }
                 Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
@@ -180,6 +380,10 @@ export component Chat inherits Rectangle {
         }
         Rectangle {
             vertical-stretch: 1;
+            TouchArea {
+                // Kommt erst wieder etwas an, wenn das Menü zu ist.
+                moved => { root.menu-open = false; }
+            }
             list := ListView {
                 private property <length> end: self.content-height - self.visible-height;
                 // Nur wenn der Nutzer selbst scrollt, nicht bei jeder Änderung der Höhe.
@@ -198,6 +402,11 @@ export component Chat inherits Rectangle {
                     marked: row.id != 0 && (row.id == root.editing || row.id == root.deleting);
                     edit => { root.start-edit(row.id); }
                     delete => { root.stop-editing(); root.deleting = row.id; }
+                    copy => { root.copy-message(row.plain); }
+                    menu => { root.menu-open = true; }
+                    wanted => { root.wanted(row.file); }
+                    open => { root.open-file(row.file); }
+                    save => { root.save-file(row.file); }
                 }
             }
             if root.rows.length == 0 && root.loaded: Text {
@@ -229,19 +438,95 @@ export component Chat inherits Rectangle {
             padding: 16px;
             padding-top: 8px;
             Rectangle {
-                height: min(input.preferred-height, 180px) + 22px;
+                height: field.height + 41px + root.chips;
                 border-radius: 14px;
                 background: Theme.raised;
                 border-width: 1px;
-                border-color: input.has-focus ? Theme.accent : transparent;
-                scroll := Flickable {
+                border-color: root.dropping ? Theme.cookie : input.has-focus ? Theme.accent : transparent;
+                HorizontalLayout {
+                    x: 8px;
+                    y: 5px;
+                    width: parent.width - 16px;
+                    height: 26px;
+                    spacing: 2px;
+                    FormatButton { label: "Bold"; text: "B"; weight: 800; active: root.format.bold; enabled: root.rich; clicked => { root.apply-format(0); } }
+                    FormatButton { label: "Italic"; text: "I"; slanted: true; active: root.format.italic; enabled: root.rich; clicked => { root.apply-format(1); } }
+                    FormatButton { label: "Strikethrough"; icon: "\u{EDE0}"; active: root.format.strike; enabled: root.rich; clicked => { root.apply-format(2); } }
+                    FormatButton { label: "Heading"; text: "H"; weight: 600; active: root.format.heading; enabled: root.rich; clicked => { root.apply-format(3); } }
+                    Rectangle { width: 9px; Rectangle { width: 1px; height: 16px; background: Theme.selected; } }
+                    FormatButton { label: "Bullet list"; icon: "\u{E8FD}"; active: root.format.bullets; enabled: root.rich; clicked => { root.apply-format(4); } }
+                    FormatButton { label: "Numbered list"; text: "1."; weight: 600; active: root.format.numbers; enabled: root.rich; clicked => { root.apply-format(5); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    FormatButton { label: "Attach files"; icon: "\u{E723}"; clicked => { root.choose-files(); } }
+                    if root.rich-available: FormatButton { label: "Edit as Markdown"; width: 84px; text: "Markdown"; active: root.source; clicked => { root.toggle-source(); } }
+                }
+                Flickable {
                     x: 14px;
-                    y: 11px;
+                    y: 37px;
                     width: parent.width - 28px;
-                    height: parent.height - 22px;
+                    height: 52px;
+                    visible: root.chips > 0;
+                    content-width: max(self.width, chip-row.preferred-width);
+                    chip-row := HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        for file in root.attachments: Rectangle {
+                            width: 210px;
+                            border-radius: 10px;
+                            clip: true;
+                            background: Theme.background;
+                            HorizontalLayout {
+                                padding: 8px;
+                                padding-right: 4px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 36px;
+                                    if file.has-picture: Image { width: 36px; height: 36px; source: file.picture; image-fit: contain; }
+                                    if !file.has-picture: Icon { text: "\u{E8A5}"; font-size: 20px; color: Theme.cookie; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text { text: file.name; color: Theme.text; font-size: 13px; overflow: elide; }
+                                    Text { text: file.note; color: file.failed ? Theme.danger : Theme.dim; font-size: 11px; overflow: elide; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconButton { icon: "\u{E711}"; label: "Remove " + file.name; width: 28px; height: 28px; clicked => { root.remove-attachment(file.key); } }
+                                }
+                            }
+                            if file.progress < 1 && !file.failed: Rectangle {
+                                x: 0;
+                                y: parent.height - 3px;
+                                width: parent.width * file.progress;
+                                height: 3px;
+                                background: Theme.accent;
+                            }
+                        }
+                    }
+                }
+                field := Rectangle {
+                    x: 14px;
+                    y: 33px + root.chips;
+                    width: parent.width - 28px;
+                    height: root.rich ? min(max(root.rich-height, 20px), 180px) : min(max(input.preferred-height, 20px), 180px);
+                    area := Rectangle {
+                        property <Point> position: self.absolute-position;
+                        changed position => { root.place-editor(); }
+                        changed width => { root.place-editor(); }
+                        changed height => { root.place-editor(); }
+                    }
+                }
+                scroll := Flickable {
+                    x: field.x;
+                    y: field.y;
+                    width: field.width;
+                    height: field.height;
+                    visible: !root.rich;
                     content-height: input.preferred-height;
                     mouse-drag-pan-enabled: false;
                     input := TextInput {
+                        font-family: root.source ? "Consolas" : "Segoe UI";
                         width: scroll.width;
                         height: max(self.preferred-height, scroll.height);
                         single-line: false;
@@ -258,15 +543,14 @@ export component Chat inherits Rectangle {
                         }
                         key-pressed(event) => {
                             if event.text == Key.Return && !event.modifiers.shift {
-                                if root.submit(root.editing, self.text) {
-                                    root.editing = 0;
-                                    self.text = "";
-                                }
+                                root.submit-text(self.text);
+                                return accept;
+                            }
+                            if event.modifiers.control && event.text == "v" && root.paste-files() {
                                 return accept;
                             }
                             if event.text == Key.Escape {
-                                root.stop-editing();
-                                root.deleting = 0;
+                                root.cancel-edit();
                                 return accept;
                             }
                             if event.text == Key.UpArrow && self.text == "" && root.online {
@@ -277,9 +561,10 @@ export component Chat inherits Rectangle {
                         }
                     }
                 }
-                if input.text == "" && input.preedit-text == "": Text {
+                if !root.rich && input.text == "" && input.preedit-text == "": Text {
                     x: 14px;
-                    text: "Message #" + root.title;
+                    y: field.y;
+                    text: (root.direct ? "Message " : "Message #") + root.title;
                     color: Theme.dim;
                 }
             }

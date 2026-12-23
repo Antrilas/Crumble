@@ -4,7 +4,9 @@ Voice and text chat for a small group of friends. Windows client, Linux server, 
 
 - Voice over QUIC datagrams with Opus at 48 kHz, an adaptive jitter buffer and redundancy against packet loss
 - Noise suppression, voice activation or push to talk, volume per person
-- Text channels with history
+- Text channels with history, private chats with your friends
+- Formatted messages: type them the way they will look, or switch to Markdown
+- Send any file up to 50 MB by pasting, dropping or picking it. Pictures and GIFs show up in the chat, without the camera and location data they came with
 - Build your own cookie as a profile picture
 
 ## Install

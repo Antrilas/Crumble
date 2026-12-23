@@ -11,18 +11,24 @@ use std::time::Duration;
 
 use audio::device::Error;
 use chrono::{DateTime, Datelike, Local};
+use claudecord_client::cue;
 use claudecord_client::link::{FailureKind, Server, SignedIn, sign_in};
 use claudecord_client::session::{Event, Options, Session};
 use claudecord_client::settings::Settings;
 use claudecord_client::state::{Row, State};
 use claudecord_client::stats::History;
 use claudecord_client::update::{self, Update};
-use claudecord_client::{AudioOptions, BadNetwork};
+use claudecord_client::{AudioOptions, BadNetwork, markdown};
 use protocol::look::Look;
-use protocol::{ChannelKind, ClientMessage, Login, MAX_TEXT, MIN_PASSWORD, PeerId, ServerMessage};
+use protocol::{
+    ChannelKind, ClientMessage, Login, MAX_TEXT, MIN_PASSWORD, Message, PeerId, ServerMessage,
+};
 use slint::{ComponentHandle, Image, Model, ModelRc, StyledText, Timer, TimerMode, VecModel};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
+use crate::clipboard;
+use crate::editor::{self, Action};
+use crate::media::Media;
 use crate::preferences::Preferences;
 use crate::profile::Profile;
 use crate::{ChatKind, ChatRow, MainWindow, SideKind, SideRow};
@@ -46,7 +52,8 @@ pub struct App {
     /// Nach dem Beenden die neue Version starten.
     restart: bool,
     side: Rc<VecModel<SideRow>>,
-    rows: Rc<VecModel<ChatRow>>,
+    pub rows: Rc<VecModel<ChatRow>>,
+    pub media: Media,
     /// Bei wem der Lautstärkeregler offen ist.
     adjusting: String,
     /// Wer gerade spricht und wie viele Ticks das noch gilt.
@@ -129,6 +136,15 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
             }
         })
     });
+    ui.on_open_friend(|name| {
+        with_app(move |app| match app.state.direct(&name) {
+            Some(chat) => app.select(chat.info.id),
+            None => {
+                let request = app.state.open_direct(&name);
+                app.send(request);
+            }
+        })
+    });
     ui.on_leave(|| with_app(|app| app.with_session(|s| s.set_voice(None))));
     ui.on_toggle_mute(|| {
         with_app(|app| {
@@ -155,6 +171,9 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
     });
     ui.on_volume_done(|| with_app(|app| app.save_settings()));
     crate::preferences::connect(&ui);
+    crate::editor::connect(&ui);
+    connect_editor(&ui);
+    let media = crate::media::connect(&ui);
     crate::statistics::connect(&ui);
     let profile = crate::profile::connect(&ui);
     ui.on_retry(|| with_app(|app| app.with_session(Session::retry)));
@@ -164,13 +183,16 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
             app.send(request);
         })
     });
-    ui.on_submit(|id, text| {
+    let weak = ui.as_weak();
+    ui.on_submit(move |id, text| {
         let fits = text.trim().len() <= MAX_TEXT;
-        with_app(move |app| match fits {
-            true => app.submit(id as i64, &text),
-            false => app.ui.set_notice("The message is too long.".into()),
+        let failed = id == 0 && weak.upgrade().is_some_and(|ui| ui.get_has_failed());
+        with_app(move |app| match () {
+            _ if !fits => app.ui.set_notice("The message is too long.".into()),
+            _ if failed => app.ui.set_notice("Remove the failed file first.".into()),
+            _ => app.submit(id as i64, &text),
         });
-        fits
+        fits && !failed
     });
     ui.on_start_edit(|id| {
         with_app(move |app| {
@@ -212,6 +234,7 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
         restart: false,
         side,
         rows,
+        media,
         adjusting: String::new(),
         speaking: Vec::new(),
         timer: Timer::default(),
@@ -222,8 +245,19 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
     };
     app.connect();
     APP.set(Some(app));
-    update::watch(|update| {
+    let ask = update::watch(|update| {
         let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_update(update)));
+    });
+    with_app(|app| {
+        let ui = app.ui.as_weak();
+        app.ui.on_check_update(move || {
+            // Ist schon ein Update eingespielt, hört niemand mehr zu.
+            if let Some(ui) = ui.upgrade()
+                && ask.send(()).is_ok()
+            {
+                ui.set_checking(true);
+            }
+        });
     });
     ui.run()?;
     if let Some(mut app) = APP.take() {
@@ -241,15 +275,24 @@ pub fn run(data: PathBuf, mut audio: AudioOptions, server: Option<String>) -> Re
 
 impl App {
     fn show_update(&self, update: Update) {
-        let (text, ready) = match update {
-            Update::Ready(version) => (format!("Crumble {version} is ready"), true),
+        let ready = matches!(update, Update::Ready(_));
+        let is_news = ready || matches!(update, Update::Failed(..));
+        let text = match update {
+            Update::Ready(version) => format!("Crumble {version} is ready"),
             Update::Failed(version, reason) => {
                 let reason = reason.trim_end_matches('.');
-                (format!("Cannot install Crumble {version}: {reason}"), false)
+                format!("Cannot install Crumble {version}: {reason}")
             }
+            Update::Latest => "You have the latest version".into(),
+            Update::Unknown(reason) => format!("Cannot check for updates: {reason}"),
         };
-        self.ui.set_update_text(text.into());
+        // Der Hinweis über dem Chat nur, wenn es wirklich eine neue Version gibt.
+        if is_news {
+            self.ui.set_update_text(text.clone().into());
+        }
+        self.ui.set_update_note(text.into());
         self.ui.set_update_ready(ready);
+        self.ui.set_checking(false);
     }
 
     /// Startet die Sitzung, wenn dieses Gerät angemeldet ist.
@@ -298,6 +341,8 @@ impl App {
             // Wartet auf den Server, das soll das Fenster nicht aufhalten.
             std::thread::spawn(move || session.close());
         }
+        self.close_viewer();
+        self.media.clear();
         self.state = State::default();
         self.speaking.clear();
         self.show(Scroll::Follow);
@@ -371,7 +416,16 @@ impl App {
                     None => self.show_password_result("", "Your password has been changed."),
                 };
             }
+            Event::Upload(key, step) => return self.upload_step(key, step),
+            Event::Loaded(id, preview, data) => return self.loaded(id, preview, data),
+            Event::Saved(id, step) => return self.save_step(id, step),
             Event::Message(message) => {
+                let connected = matches!(message, ServerMessage::Welcome { .. });
+                if let ServerMessage::Deleted { id, .. } = &message {
+                    let old = self.state.current().and_then(|c| c.message(*id));
+                    let files = old.map_or(Vec::new(), |m| m.files.clone());
+                    self.forget_files(&files);
+                }
                 let new_look = matches!(message, ServerMessage::Look { .. });
                 scroll = match &message {
                     ServerMessage::History { before: None, .. } => Scroll::End,
@@ -379,8 +433,15 @@ impl App {
                     _ => Scroll::Follow,
                 };
                 self.state.active = is_in_foreground();
+                let company = self.state.company();
                 let requests = self.state.apply(message);
                 self.send(requests);
+                if connected {
+                    self.restart_transfers();
+                }
+                if let Some(cue) = self.state.cue(company) {
+                    cue::play(cue, &self.audio);
+                }
                 if new_look && self.ui.get_profile_open() {
                     self.show_profile();
                 }
@@ -391,6 +452,7 @@ impl App {
             }
             Event::Offline(failure) => {
                 self.state.go_offline();
+                self.stop_saves();
                 if self.ui.get_password_busy() {
                     self.show_password_result("The connection was lost. Please try again", "");
                 }
@@ -420,7 +482,8 @@ impl App {
         if editing != 0 {
             let old = self.state.current().and_then(|c| c.message(editing));
             let text = text.trim();
-            if !text.is_empty() && old.is_some_and(|m| m.text != text) {
+            let allowed = |m: &Message| !text.is_empty() || !m.files.is_empty();
+            if old.is_some_and(|m| m.text != text && allowed(m)) {
                 let text = text.to_owned();
                 self.send([ClientMessage::Edit { id: editing, text }]);
             }
@@ -428,11 +491,12 @@ impl App {
         }
         let key = RandomState::new().build_hasher().finish() as i64;
         let now = Local::now().timestamp_millis();
-        if let Some(post) = self.state.post(text, key, now) {
+        if self
+            .state
+            .post(text, self.media.has_attachments(), key, now)
+        {
             // Ohne Verbindung sendet der Zustand sie nach der nächsten Anmeldung.
-            if self.state.online {
-                self.send([post]);
-            }
+            self.queue_attachments(key);
             self.show(Scroll::End);
         }
     }
@@ -458,11 +522,17 @@ impl App {
         let (ui, state) = (&self.ui, &self.state);
         let (at_end, at_start) = (ui.get_at_end(), ui.get_at_start());
         let current = state.current();
-        ui.set_channel(current.map_or("", |c| &c.info.name).into());
+        let name = current.map_or("", |c| &c.info.name);
+        if ui.get_channel() != name {
+            ui.set_channel(name.into());
+            self.show_hint();
+        }
+        ui.set_direct(current.is_some_and(|c| c.info.kind == ChannelKind::Direct));
         ui.set_loaded(current.is_some_and(|c| c.loaded));
         let today = Local::now();
         let rows = current.map_or(Vec::new(), |c| c.rows(&state.name, day_number));
-        let rows = rows.iter().map(|row| self.chat_row(row, today)).collect();
+        let rows = rows.iter().flat_map(|row| self.chat_rows(row, today));
+        let rows = rows.collect();
         sync(&self.rows, rows);
         match scroll {
             Scroll::End => ui.invoke_show_end(),
@@ -537,6 +607,21 @@ impl App {
             kind: SideKind::Premium,
             ..Default::default()
         });
+        if !state.people.is_empty() {
+            side.push(heading("Friends"));
+        }
+        for name in &state.people {
+            let chat = state.direct(name);
+            side.push(SideRow {
+                kind: SideKind::Friend,
+                name: name.as_str().into(),
+                cookie: self.cookie_of(name),
+                online: state.is_online(name),
+                selected: chat.is_some_and(|c| c.info.id == state.selected),
+                unread: chat.is_some_and(|c| c.is_unread()),
+                ..Default::default()
+            });
+        }
         sync(&self.side, side);
         self.ui.set_speaking(self.is_speaking(state.me));
     }
@@ -545,39 +630,100 @@ impl App {
         self.speaking.iter().any(|(other, _)| *other == id)
     }
 
-    fn chat_row(&self, row: &Row, today: DateTime<Local>) -> ChatRow {
-        let (author, text, sent, head) = match row {
+    /// Eine Nachricht braucht mehrere Zeilen, wenn sie Überschriften oder Dateien enthält.
+    fn chat_rows(&self, source: &Row, today: DateTime<Local>) -> Vec<ChatRow> {
+        let (author, text, sent, head) = match source {
             Row::Day(sent) => {
-                return ChatRow {
+                return vec![ChatRow {
                     kind: ChatKind::Day,
                     time: day_name(*sent, today).into(),
                     ..Default::default()
-                };
+                }];
             }
             Row::New => {
-                return ChatRow {
+                return vec![ChatRow {
                     kind: ChatKind::New,
                     ..Default::default()
-                };
+                }];
             }
             Row::Message { message: m, head } => (&m.author[..], &m.text[..], m.sent, *head),
-            Row::Pending { text, sent, head } => (&self.state.name[..], *text, *sent, *head),
+            Row::Pending {
+                text, sent, head, ..
+            } => (&self.state.name[..], *text, *sent, *head),
         };
-        let message = match row {
+        let message = match source {
             Row::Message { message, .. } => Some(message),
             _ => None,
         };
-        ChatRow {
+        let row = ChatRow {
             kind: message.map_or(ChatKind::Pending, |_| ChatKind::Message),
             id: message.map_or(0, |m| m.id as i32),
             author: author.into(),
             cookie: self.cookie_of(author),
             time: local(sent).format("%H:%M").to_string().into(),
-            text: StyledText::from_plain_text(text),
             plain: text.into(),
-            edited: message.is_some_and(|m| m.edited),
             own: author == self.state.name,
-            head,
+            ..Default::default()
+        };
+        let blocks = markdown::blocks(text);
+        let texts = blocks.iter().map(|block| ChatRow {
+            // Unlesbar ist es nie, aber dann lieber roh als gar nicht.
+            text: StyledText::from_markdown(&block.markdown)
+                .unwrap_or_else(|_| StyledText::from_plain_text(text)),
+            heading: block.heading as i32,
+            ..row.clone()
+        });
+        let files = match source {
+            Row::Message { message, .. } => self.media.rows(&row, &message.files),
+            Row::Pending { files: [], key, .. } => self.media.queued_rows(&row, *key),
+            Row::Pending { files, .. } => self.media.rows(&row, files),
+            _ => Vec::new(),
+        };
+        let mut rows: Vec<_> = match text.is_empty() && !files.is_empty() {
+            true => files,
+            false => texts.chain(files).collect(),
+        };
+        let last = rows.len() - 1;
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.first = i == 0;
+            row.last = i == last;
+            row.head = head && i == 0;
+            row.edited = i == last && message.is_some_and(|m| m.edited);
+        }
+        rows
+    }
+
+    /// Das Fenster steht, ab jetzt gibt es das formatierte Schreibfeld.
+    pub fn editor_ready(&mut self) {
+        self.ui.set_rich_available(true);
+        self.ui.invoke_place_editor();
+        self.show_hint();
+    }
+
+    pub fn editor_height(&mut self, pixels: i32) {
+        let scale = self.ui.window().scale_factor();
+        self.ui.set_rich_height(pixels as f32 / scale);
+    }
+
+    pub fn show_format(&mut self) {
+        if let Some(format) = editor::current_format() {
+            self.ui.set_format(format);
+        }
+    }
+
+    fn show_hint(&self) {
+        let channel = self.state.current();
+        let mark = match channel.map(|c| c.info.kind) {
+            Some(ChannelKind::Direct) => "",
+            _ => "#",
+        };
+        let name = channel.map_or("", |c| &c.info.name);
+        editor::set_hint(&format!("Message {mark}{name}"));
+    }
+
+    pub fn submit_editor(&mut self) {
+        if let Some(text) = editor::read() {
+            self.ui.invoke_submit_text(text.trim().into());
         }
     }
 
@@ -657,6 +803,28 @@ impl App {
     }
 }
 
+fn connect_editor(ui: &MainWindow) {
+    let weak = ui.as_weak();
+    ui.on_editor_moved(move |x, y, width, height, visible| {
+        if let Some(ui) = weak.upgrade() {
+            let scale = ui.window().scale_factor();
+            let area = [x, y, width, height].map(|v| (v * scale).round() as i32);
+            editor::place(visible.then_some(area), scale);
+        }
+    });
+    ui.on_load_rich(|text| editor::load(&text));
+    ui.on_read_rich(|| editor::read().unwrap_or_default().into());
+    ui.on_focus_rich(editor::focus);
+    ui.on_apply_format(|i| {
+        use Action::*;
+        let actions = [Bold, Italic, Strike, Heading, Bullets, Numbers];
+        if let Some(action) = actions.get(i as usize) {
+            editor::format(*action);
+        }
+    });
+    ui.on_copy_message(|text| clipboard::set_text(&text));
+}
+
 enum Scroll {
     /// Ans Ende, falls der Verlauf schon dort stand.
     Follow,
@@ -688,7 +856,7 @@ pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
     }
 }
 
-fn is_in_foreground() -> bool {
+pub fn is_in_foreground() -> bool {
     let mut process = 0;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
     process == std::process::id()

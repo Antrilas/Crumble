@@ -4,8 +4,10 @@ mod common;
 
 use common::{Client, TempDir, TestServer, copy};
 use protocol::look::{Look, Topping};
+use protocol::net::{read_message, write_message};
 use protocol::{
-    Channel, ChannelKind, ClientMessage, MAX_TEXT, Message, MessageId, ServerMessage, identity,
+    Channel, ChannelKind, ClientMessage, File, FileId, FileRequest, MAX_FILE, MAX_TEXT, Message,
+    MessageId, ServerMessage, identity,
 };
 use server::store::Store;
 
@@ -16,6 +18,7 @@ fn post(key: i64, text: &str) -> ClientMessage {
         channel: GENERAL,
         key,
         text: text.into(),
+        files: Vec::new(),
     }
 }
 
@@ -82,6 +85,85 @@ async fn cookies_are_shown_to_everyone_and_kept() {
     look.toppings.push(look.toppings[0]);
     anna.send(ClientMessage::Look(look)).await;
     assert!(anna.is_refused().await);
+}
+
+#[tokio::test]
+async fn direct_chats_stay_between_two_people() {
+    let server = TestServer::start();
+    let mut anna = server.join("Anna").await;
+    let mut ben = server.join("Ben").await;
+    let mut chris = server.join("Chris").await;
+    assert_eq!(chris.people, ["Anna", "Ben", "Chris"]);
+    for _ in 0..2 {
+        anna.next().await; // Ben und Chris sind da
+    }
+    ben.next().await;
+
+    let open = |name: &str| ClientMessage::Direct { name: name.into() };
+    let channel = |message| match message {
+        ServerMessage::Channel(c) => {
+            assert_eq!(c.kind, ChannelKind::Direct);
+            (c.id, c.name)
+        }
+        other => panic!("unerwartet: {other:?}"),
+    };
+    // Mit sich selbst oder Unbekannten geht es nicht.
+    anna.send(open("Anna")).await;
+    anna.send(open("Niemand")).await;
+    anna.send(open("ben")).await;
+    let (id, name) = channel(anna.next().await);
+    assert_eq!(name, "Ben");
+    assert_eq!(channel(ben.next().await), (id, "Anna".into()));
+    // Von der anderen Seite ist es derselbe.
+    ben.send(open("Anna")).await;
+    assert_eq!(channel(ben.next().await), (id, "Anna".into()));
+
+    let secret = |key| ClientMessage::Post {
+        channel: id,
+        key,
+        text: "geheim".into(),
+        files: Vec::new(),
+    };
+    anna.send(secret(1)).await;
+    let message = anna.posted().await.1;
+    assert_eq!(ben.posted().await.1, message);
+    let edit = ClientMessage::Edit {
+        id: message.id,
+        text: "neu".into(),
+    };
+    anna.send(edit).await;
+    assert!(matches!(ben.next().await, ServerMessage::Edited(_)));
+    anna.send(ClientMessage::Delete { id: message.id }).await;
+    assert!(matches!(ben.next().await, ServerMessage::Deleted { .. }));
+
+    // Chris hat von alldem nichts mitbekommen und kommt auch nicht heran.
+    assert_eq!(chris.history(None).await, (vec![], false));
+    let names = |c: &Client| {
+        c.channels
+            .iter()
+            .map(|c| c.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let forbidden = [
+        secret(2),
+        ClientMessage::History {
+            channel: id,
+            before: None,
+        },
+        ClientMessage::Read {
+            channel: id,
+            up_to: 1,
+        },
+        ClientMessage::Voice { channel: Some(id) },
+    ];
+    for request in forbidden {
+        let mut chris = server.join("Chris").await;
+        assert!(chris.channels.iter().all(|c| c.id != id));
+        chris.send(request.clone()).await;
+        assert!(chris.is_refused().await, "{request:?}");
+    }
+    let anna = server.join("Anna").await;
+    assert!(names(&anna).contains(&"Ben".into()));
 }
 
 #[tokio::test]
@@ -157,6 +239,7 @@ async fn invalid_requests_end_the_connection() {
             channel: 2, // ein Voice-Channel
             key: 1,
             text: "x".into(),
+            files: Vec::new(),
         },
         ClientMessage::Voice { channel: Some(1) },
         ClientMessage::Voice { channel: Some(99) },
@@ -173,7 +256,13 @@ async fn invalid_requests_end_the_connection() {
 fn history_comes_in_pages() {
     let dir = TempDir::new();
     let mut store = Store::open(&dir.0).unwrap();
-    let mut add = |key, text: &str| store.post(GENERAL, "Anna", key, text).unwrap().unwrap().id;
+    let mut add = |key, text: &str| {
+        store
+            .post(GENERAL, "Anna", key, text, &[])
+            .unwrap()
+            .unwrap()
+            .id
+    };
     let mut ids: Vec<_> = (0..120).map(|n| add(n, "kurz")).collect();
     ids.extend((120..140).map(|n| add(n, &"ä".repeat(MAX_TEXT / 2))));
 
@@ -207,4 +296,100 @@ fn channels_can_be_managed_while_running() {
         names,
         ["general", "Runde", "The Spring", "The Source", "Spiele"]
     );
+}
+
+impl Client {
+    async fn upload(&self, name: &str, size: u64, data: &[u8]) -> Result<File, String> {
+        let (mut send, mut receive) = self.connection.open_bi().await.unwrap();
+        let name = name.into();
+        let request = FileRequest::Upload { name, size };
+        write_message(&mut send, &request).await.unwrap();
+        // Der Server darf schon vorher ablehnen.
+        let _ = send.write_all(data).await;
+        let _ = send.finish();
+        read_message(&mut receive).await.unwrap()
+    }
+
+    async fn download(&self, id: FileId, preview: bool) -> Result<Vec<u8>, String> {
+        let (mut send, mut receive) = self.connection.open_bi().await.unwrap();
+        let request = FileRequest::Download { id, preview };
+        write_message(&mut send, &request).await.unwrap();
+        let size: Result<u64, String> = read_message(&mut receive).await.unwrap();
+        let data = receive.read_to_end(MAX_FILE as usize).await.unwrap();
+        assert!(size.as_ref().is_ok_and(|n| *n == data.len() as u64) || size.is_err());
+        size.map(|_| data)
+    }
+}
+
+#[tokio::test]
+async fn files_belong_to_their_message() {
+    let server = TestServer::start();
+    let mut anna = server.join("Anna").await;
+    let mut ben = server.join("Ben").await;
+    anna.next().await; // Ben ist da
+
+    let data: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+    let file = anna.upload("../a.bin", 300_000, &data).await.unwrap();
+    assert_eq!(
+        (&file.name[..], file.size, file.picture),
+        ("a.bin", 300_000, None)
+    );
+    // Vor der Nachricht sieht sie nur, wer sie hochgeladen hat.
+    assert!(ben.download(file.id, false).await.is_err());
+    assert_eq!(anna.download(file.id, true).await.unwrap(), data);
+
+    let attach = |key, channel| ClientMessage::Post {
+        channel,
+        key,
+        text: String::new(),
+        files: vec![file.id],
+    };
+    // Fremde Dateien lassen sich nicht anhängen.
+    ben.send(attach(1, GENERAL)).await;
+    assert!(ben.posted().await.1.files.is_empty());
+    anna.posted().await;
+    anna.send(attach(1, GENERAL)).await;
+    let (_, message) = ben.posted().await;
+    assert_eq!(message.files, std::slice::from_ref(&file));
+    assert_eq!(ben.history(None).await.0.last(), Some(&message));
+    assert_eq!(ben.download(file.id, false).await.unwrap(), data);
+
+    let stored = server.dir.0.join("dateien").join(file.id.to_string());
+    assert!(stored.exists());
+    let id = message.id;
+    anna.send(ClientMessage::Delete { id }).await;
+    ben.next().await;
+    assert!(ben.download(file.id, false).await.is_err());
+    assert!(!stored.exists());
+
+    assert!(anna.upload("a", MAX_FILE + 1, &data).await.is_err());
+    assert!(anna.upload("a", 10, &data).await.is_err());
+    assert!(anna.upload("a", 300_001, &data).await.is_err());
+    // Von den abgelehnten bleibt nichts liegen.
+    let left = std::fs::read_dir(server.dir.0.join("dateien")).unwrap();
+    assert_eq!(left.count(), 0);
+}
+
+#[tokio::test]
+async fn files_in_direct_chats_are_private() {
+    let server = TestServer::start();
+    let mut anna = server.join("Anna").await;
+    let ben = server.join("Ben").await;
+    let carl = server.join("Carl").await;
+    let file = anna.upload("a.txt", 2, b"hi").await.unwrap();
+    // Testgeräte haben kein Konto, darum direkt über die Datenbank.
+    let (chat, _) = Store::open(&server.dir.0)
+        .unwrap()
+        .direct("Anna", "Ben")
+        .unwrap();
+    anna.send(ClientMessage::Post {
+        channel: chat.id,
+        key: 1,
+        text: "for you".into(),
+        files: vec![file.id],
+    })
+    .await;
+    while !matches!(anna.next().await, ServerMessage::Posted { .. }) {}
+    assert_eq!(ben.download(file.id, false).await.unwrap(), b"hi");
+    assert!(carl.download(file.id, false).await.is_err());
 }

@@ -3,7 +3,7 @@
 Die App heißt Crumble, die Gruppe CMFC ("Cookie Monster Fan Club"). Intern bleibt überall `claudecord`: Projektordner, Dienst und Befehl auf dem VPS.
 
 Private App für einen kleinen Freundeskreis: Textchat mit Bildern und Voice-Calls, aufgeteilt in Channels.
-Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass Voice funktioniert. Noch offen: Gespräch mit den Freunden, echter 30-Minuten-Lauf, Hörvergleich mit Discord. Etappe 2 steht: Fenster (`crumble.exe`), Registrierung mit Freischaltung, Channels, Textchat mit Verlauf, Bearbeiten, Löschen und Ungelesen, dazu Voice-Beitritt, Stummschalten und Sprechanzeige. Server und Statusseite laufen auf dem VPS. Etappe 3 ist gebaut: Spracherkennung mit Vorlauf, Sprechtaste, Rauschfilter, Pegelanpassung, Geräteauswahl, Lautstärke pro Person, Mikrofonlautstärke, Empfindlichkeit mit Live-Pegel, Mikrofontest, Statistik-Seite mit Durchschnitt der letzten Minute. Noch offen: Hörtest mit echten Stimmen.
+Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass Voice funktioniert. Noch offen: Gespräch mit den Freunden, echter 30-Minuten-Lauf, Hörvergleich mit Discord. Etappe 2 steht: Fenster (`crumble.exe`), Registrierung mit Freischaltung, Channels, Textchat mit Verlauf, Bearbeiten, Löschen und Ungelesen, dazu Voice-Beitritt, Stummschalten und Sprechanzeige. Server und Statusseite laufen auf dem VPS. Etappe 3 ist gebaut: Spracherkennung mit Vorlauf, Sprechtaste, Rauschfilter, Pegelanpassung, Geräteauswahl, Lautstärke pro Person, Mikrofonlautstärke, Empfindlichkeit mit Live-Pegel, Mikrofontest, Statistik-Seite mit Durchschnitt der letzten Minute. Noch offen: Hörtest mit echten Stimmen. Etappe 4 ist gebaut: formatierte Nachrichten, Bilder und Dateien.
 
 ## Rahmen
 
@@ -21,12 +21,15 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 **Text**
 - Mehrere Text-Channels mit gespeichertem Verlauf
 - Nachrichten bearbeiten und löschen, Ungelesen-Markierung
-- Einfache Formatierung per Markdown: fett, kursiv, durchgestrichen, Code, Links, Listen
-- Bilder per Einfügen und Drag & Drop senden, Vorschau im Chat, Vollansicht (PNG, JPEG, WebP, bis 10 MB)
+- Freundesliste: alle freigeschalteten Leute mit Online-Anzeige, Klick öffnet einen Direktchat. Er ist ein Channel der Art `Direct`, den der Server nur den beiden zeigt. Bewusst ohne Freundschaftsanfragen
+- Formatierung: fett, kursiv, durchgestrichen, Überschriften, Listen, Adressen anklickbar. Code vorerst nicht, vom Nutzer so gewollt. Gesendet und gespeichert wird immer Markdown (`markdown.rs`)
+- Schreibfeld zeigt die Formatierung direkt (`editor.rs`: ein Rich Edit von Windows als eigenes Fenster über dem Slint-Feld), umschaltbar auf Markdown. Eingabe sendet, Umschalt+Eingabe neue Zeile
+- Dateien aller Art bis 50 MB, bis zu 10 pro Nachricht: einfügen, ins Fenster ziehen oder auswählen (`media.rs`). PNG, JPEG, WebP und GIF als Vorschau im Chat und in der Vollansicht, GIFs bis 10 MB bewegen sich im Chat, aber nur sichtbar und im Vordergrund
 
 **Voice**
 - Mehrere Voice-Channels, Beitritt per Klick
 - Stummschalten, Lautstärkeregler pro Person, Sprechanzeige
+- Töne beim Beitreten und Verlassen, bei einem selbst und bei anderen im selben Channel (`cue.rs`)
 - Push-to-Talk oder automatische Spracherkennung
 - Auswahl von Mikrofon und Ausgabegerät
 
@@ -34,7 +37,7 @@ Stand: 23.12.2026. Etappe 1 ist gebaut, der Nutzer geht vorerst davon aus, dass 
 
 **Ausdrücklich nicht gewünscht:** Video-Calls, Screen-Sharing
 
-**Vorerst nicht geplant:** Threads, Suche, Direktnachrichten, andere Dateitypen, Rollen, Rechte, Kick/Bann, Code-Signatur
+**Vorerst nicht geplant:** Threads, Suche, Rollen, Rechte, Kick/Bann, Code-Signatur
 
 ## Aussehen
 
@@ -69,7 +72,7 @@ crates/
 
 - Der Server mischt und dekodiert kein Audio. Er leitet Pakete nur an die anderen im Channel weiter.
 - Jeder Client dekodiert die Sprecher einzeln und mischt selbst.
-- Es gibt eine Verbindung pro Client. Sprache hat Vorrang, Bild-Uploads werden so gedrosselt, dass sie Gespräche nicht stören.
+- Es gibt eine Verbindung pro Client. Sprache hat Vorrang, Dateien laufen in eigenen Streams dahinter und werden im Gespräch gebremst: 500 kB/s nach oben, 2 MB/s nach unten.
 - Im Audio-Callback keine Speicherallokation, keine Locks, keine blockierenden Aufrufe.
 
 ## Voice-Qualität
@@ -102,7 +105,7 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 - Alles, was die App speichert, liegt neben der EXE in Dateien, die mit `crumble_` anfangen (`files.rs`). Bis 0.2.0 lag es in `%APPDATA%\claudecord`, der erste Start holt es dort ab. Testläufe darum immer mit `--daten`, sonst ziehen die echten Daten des Nutzers um.
 - Passwort ändern auf der Profilseite. Danach sind alle anderen Geräte und Browser der Person abgemeldet.
 - Transport verschlüsselt, keine Ende-zu-Ende-Verschlüsselung.
-- Der Server prüft Bildformat, Dateigröße und Pixelmaße und entfernt Metadaten.
+- Der Server prüft Dateigröße und Bilder, entfernt Angaben zu Kamera und Ort ohne neues Komprimieren (`picture.rs`) und legt Dateien unter `dateien` ab, zusammen höchstens 30 GB. Mit der Nachricht verschwinden sie. Die App öffnet Dateien nie selbst und markiert Gespeichertes als aus dem Internet.
 - Tägliche Sicherung von Datenbank und Bildern.
 
 ## Server
@@ -132,12 +135,13 @@ So laufen Sprechpausen: Die Paketnummer zählt alle 10 ms weiter, gesendet wird 
 - `client.exe` ist das Konsolenprogramm zum Messen. `--daten <Ordner>` und `--stumm` erlauben mehrere Clients auf einem Rechner, auch bei `crumble.exe`.
 - `--server <Host:Port>` füllt bei der Anmeldung die Adresse eines lokalen Servers vor.
 - Fenster fernsteuern: mit `SLINT_EMIT_DEBUG_INFO=1` und `--features slint/mcp --target-dir target/mcp` bauen, mit `SLINT_MCP_PORT` starten, `SLINT_BACKEND=headless-software` läuft unsichtbar.
+- Das formatierte Schreibfeld gibt es nur in einem echten Fenster, mit `headless-software` bleibt das Markdown-Feld. Nie die Zwischenablage des Nutzers zum Testen überschreiben.
 - Nie Tasten wie Esc systemweit simulieren, sie landen im Fenster des Nutzers. Für die Sprechtaste F13 nehmen, sonst Tasten nur an das Testfenster schicken.
 - Bei jeder Änderung am Protokoll `ALPN` erhöhen, Client und Server gemeinsam aktualisieren.
 
 ## Risiken
 
-- Textauswahl und lange Verläufe funktionieren in Slint 1.19. Lange Verläufe mit Bildern noch ausprobieren. Zeilen einer `ListView` brauchen eine Höhe, die nicht von `if`-Teilen abhängt, sonst stimmt das Scrollen nicht.
+- Textauswahl und lange Verläufe funktionieren in Slint 1.19. Lange Verläufe mit vielen Bildern noch ausprobieren. Zeilen einer `ListView` brauchen eine Höhe, die nicht von `if`-Teilen abhängt, sonst stimmt das Scrollen nicht.
 - `StyledText::from_markdown` meldet Fehler bei nicht unterstützter Syntax. Dann als reinen Text anzeigen.
 
 ## Offene Fragen

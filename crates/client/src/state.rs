@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use protocol::look::Look;
 use protocol::{
-    Channel, ChannelId, ChannelKind, ClientMessage, Message, MessageId, Peer, PeerId,
-    ServerMessage, clean_text,
+    Channel, ChannelId, ChannelKind, ClientMessage, File, FileId, Message, MessageId, Peer, PeerId,
+    ServerMessage, clean_post,
 };
+
+use crate::cue::Cue;
 
 /// Kurz nacheinander geschriebene Nachrichten stehen ohne eigene Kopfzeile untereinander.
 const GROUP_MS: i64 = 5 * 60 * 1000;
@@ -21,6 +23,10 @@ pub struct State {
     pub peers: BTreeMap<PeerId, Peer>,
     /// Selbst ausgesuchte Kekse, nach Namen.
     pub looks: HashMap<String, Look>,
+    /// Alle anderen auf dem Server, auch wenn sie nicht da sind.
+    pub people: Vec<String>,
+    /// Dieser Direktchat soll angezeigt werden, sobald der Server ihn liefert.
+    opening: Option<String>,
     /// Der angezeigte Text-Channel, 0 vor der ersten Anmeldung.
     pub selected: ChannelId,
     /// Ob der Nutzer das Fenster gerade vor sich hat. Nur dann gilt Neues als gelesen.
@@ -45,6 +51,19 @@ struct Pending {
     key: i64,
     text: String,
     sent: i64,
+    /// Fehlt, solange noch etwas hochlädt.
+    files: Option<Vec<File>>,
+}
+
+impl Pending {
+    fn request(&self, channel: ChannelId) -> Option<ClientMessage> {
+        Some(ClientMessage::Post {
+            channel,
+            key: self.key,
+            text: self.text.clone(),
+            files: self.files.as_ref()?.iter().map(|f| f.id).collect(),
+        })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,9 +76,11 @@ pub enum Row<'a> {
         head: bool,
     },
     Pending {
+        key: i64,
         text: &'a str,
         sent: i64,
         head: bool,
+        files: &'a [File],
     },
 }
 
@@ -98,9 +119,11 @@ impl ChannelState {
             let head = previous.is_none_or(|(mine, t)| !mine || p.sent - t >= GROUP_MS);
             previous = Some((true, p.sent));
             rows.push(Row::Pending {
+                key: p.key,
                 text: &p.text,
                 sent: p.sent,
                 head,
+                files: p.files.as_deref().unwrap_or_default(),
             });
         }
         rows
@@ -108,6 +131,24 @@ impl ChannelState {
 
     pub fn message(&self, id: MessageId) -> Option<&Message> {
         self.messages.get(&id)
+    }
+
+    pub fn file(&self, id: FileId) -> Option<&File> {
+        let sent = self.messages.values().flat_map(|m| &m.files);
+        let pending = self.pending.iter().filter_map(|p| p.files.as_ref());
+        sent.chain(pending.flatten()).find(|f| f.id == id)
+    }
+
+    fn new(info: Channel) -> Self {
+        Self {
+            info,
+            messages: BTreeMap::new(),
+            loaded: false,
+            loading: false,
+            more: false,
+            pending: Vec::new(),
+            divider: None,
+        }
     }
 
     fn request(&mut self, before: Option<MessageId>) -> ClientMessage {
@@ -133,6 +174,53 @@ impl State {
         self.peers.get(&self.me)?.voice
     }
 
+    fn set_people(&mut self, mut people: Vec<String>) {
+        people.retain(|name| *name != self.name);
+        people.sort_by_key(|name| name.to_lowercase());
+        self.people = people;
+    }
+
+    pub fn is_online(&self, name: &str) -> bool {
+        self.peers.values().any(|p| p.name == name)
+    }
+
+    pub fn direct(&self, name: &str) -> Option<&ChannelState> {
+        let is_direct = |c: &&ChannelState| c.info.kind == ChannelKind::Direct;
+        let mut all = self.channels.iter().filter(is_direct);
+        all.find(|c| c.info.name == name)
+    }
+
+    /// Bittet den Server um einen Direktchat, den es noch nicht gibt.
+    pub fn open_direct(&mut self, name: &str) -> Option<ClientMessage> {
+        if !self.online {
+            return None;
+        }
+        self.opening = Some(name.to_owned());
+        Some(ClientMessage::Direct { name: name.into() })
+    }
+
+    /// Wer mit wem spricht: der eigene Voice-Channel und alle darin.
+    pub fn company(&self) -> Option<(ChannelId, Vec<PeerId>)> {
+        let channel = self.voice()?;
+        let inside = self.peers.values().filter(|p| p.voice == Some(channel));
+        Some((channel, inside.map(|p| p.id).collect()))
+    }
+
+    /// Der passende Ton, wenn sich seit `before` etwas geändert hat.
+    pub fn cue(&self, before: Option<(ChannelId, Vec<PeerId>)>) -> Option<Cue> {
+        let (old, new) = match (before, self.company()) {
+            (None, None) => return None,
+            (None, Some(_)) => return Some(Cue::Join),
+            (Some(_), None) => return Some(Cue::Leave),
+            (Some(old), Some(new)) => (old, new),
+        };
+        if old.0 != new.0 || new.1.iter().any(|id| !old.1.contains(id)) {
+            Some(Cue::Join)
+        } else {
+            (new.1.len() < old.1.len()).then_some(Cue::Leave)
+        }
+    }
+
     /// Verbindung verloren. Der Verlauf bleibt lesbar.
     pub fn go_offline(&mut self) {
         self.online = false;
@@ -147,15 +235,35 @@ impl State {
                 channels,
                 peers,
                 looks,
+                people,
             } => {
                 self.looks = looks.into_iter().collect();
-                return self.welcome(id, name, channels, peers);
+                let requests = self.welcome(id, name, channels, peers);
+                self.set_people(people);
+                return requests;
             }
             ServerMessage::Look { name, look } => {
                 self.looks.insert(name, look);
             }
             ServerMessage::PasswordChanged(_) => {}
+            ServerMessage::People(people) => self.set_people(people),
+            ServerMessage::Channel(info) => {
+                let (id, wanted) = (info.id, self.opening.as_ref() == Some(&info.name));
+                if self.channel(id).is_none() {
+                    self.channels.push(ChannelState::new(info));
+                }
+                if wanted {
+                    self.opening = None;
+                    return self.select(id);
+                }
+            }
             ServerMessage::Peer(peer) => {
+                // Wer sich gerade erst angemeldet hat, fehlt in der Liste noch.
+                if !self.people.contains(&peer.name) {
+                    let mut people = std::mem::take(&mut self.people);
+                    people.push(peer.name.clone());
+                    self.set_people(people);
+                }
                 self.peers.insert(peer.id, peer);
             }
             ServerMessage::Left { id } => {
@@ -218,22 +326,11 @@ impl State {
                     loading: false,
                     ..old.swap_remove(i)
                 },
-                None => ChannelState {
-                    info,
-                    messages: BTreeMap::new(),
-                    loaded: false,
-                    loading: false,
-                    more: false,
-                    pending: Vec::new(),
-                    divider: None,
-                },
+                None => ChannelState::new(info),
             };
             // Was schon ankam, erkennt der Server am Schlüssel.
-            requests.extend(channel.pending.iter().map(|p| ClientMessage::Post {
-                channel: channel.info.id,
-                key: p.key,
-                text: p.text.clone(),
-            }));
+            let id = channel.info.id;
+            requests.extend(channel.pending.iter().filter_map(|p| p.request(id)));
             self.channels.push(channel);
         }
         if self.current().is_none() {
@@ -316,21 +413,43 @@ impl State {
         Some(c.request(Some(first)))
     }
 
-    /// Nimmt eine neue Nachricht an, auch ohne Verbindung. `None`, wenn sie leer oder zu lang
-    /// ist.
-    pub fn post(&mut self, text: &str, key: i64, now: i64) -> Option<ClientMessage> {
-        let text = clean_text(text)?.to_owned();
-        let c = self.channel(self.selected)?;
+    /// Nimmt eine neue Nachricht an, auch ohne Verbindung. `false`, wenn sie leer oder zu lang
+    /// ist. Zu senden ist sie erst nach [`Self::complete`].
+    pub fn post(&mut self, text: &str, has_files: bool, key: i64, now: i64) -> bool {
+        let Some(text) = clean_post(text, has_files) else {
+            return false;
+        };
+        let text = text.to_owned();
+        let Some(c) = self.channel(self.selected) else {
+            return false;
+        };
         c.pending.push(Pending {
             key,
-            text: text.clone(),
+            text,
             sent: now,
+            files: None,
         });
         c.divider = None;
-        Some(ClientMessage::Post {
-            channel: c.info.id,
-            key,
-            text,
+        true
+    }
+
+    /// Alle Dateien der Nachricht sind hochgeladen.
+    pub fn complete(&mut self, key: i64, files: Vec<File>) -> Option<ClientMessage> {
+        for c in &mut self.channels {
+            if let Some(p) = c.pending.iter_mut().find(|p| p.key == key) {
+                p.files = Some(files);
+                return p.request(c.info.id);
+            }
+        }
+        None
+    }
+
+    /// Nimmt eine Nachricht zurück, die nicht zu senden ist, und liefert ihren Text.
+    pub fn take_back(&mut self, key: i64) -> Option<String> {
+        let mut channels = self.channels.iter_mut();
+        channels.find_map(|c| {
+            let i = c.pending.iter().position(|p| p.key == key)?;
+            Some(c.pending.remove(i).text)
         })
     }
 
@@ -356,6 +475,7 @@ mod tests {
             sent: minute * 60_000,
             edited: false,
             text: format!("Text {id}"),
+            files: Vec::new(),
         }
     }
 
@@ -385,6 +505,7 @@ mod tests {
                 voice: None,
             }],
             looks: Vec::new(),
+            people: vec!["Chris".into(), "Anna".into(), "ben".into()],
         }
     }
 
@@ -435,6 +556,58 @@ mod tests {
     }
 
     #[test]
+    fn direct_chats_open_when_the_server_delivers_them() {
+        let mut state = started(0, 0);
+        assert_eq!(state.people, ["ben", "Chris"]);
+        let direct = |id, name: &str| {
+            ServerMessage::Channel(Channel {
+                name: name.into(),
+                ..channel(id, ChannelKind::Direct, 0, 0)
+            })
+        };
+        // Von jemand anderem geöffnet: nur bereithalten.
+        assert_eq!(state.apply(direct(20, "Chris")), []);
+        assert_eq!(state.selected, GENERAL);
+        let request = ClientMessage::Direct { name: "ben".into() };
+        assert_eq!(state.open_direct("ben"), Some(request));
+        let ask = ClientMessage::History {
+            channel: 21,
+            before: None,
+        };
+        assert_eq!(state.apply(direct(21, "ben")), [ask]);
+        assert_eq!(state.selected, 21);
+        state.apply(direct(21, "ben"));
+        assert_eq!(state.channels.len(), 5);
+        assert_eq!(state.direct("ben").unwrap().info.id, 21);
+    }
+
+    #[test]
+    fn cues_follow_the_own_voice_channel() {
+        let mut state = started(0, 0);
+        let me = state.me;
+        let mut step = |id, voice: Option<ChannelId>| {
+            let before = state.company();
+            state.apply(match voice {
+                Some(0) => ServerMessage::Left { id },
+                _ => ServerMessage::Peer(Peer {
+                    id,
+                    name: "x".into(),
+                    voice,
+                }),
+            });
+            state.cue(before)
+        };
+        assert_eq!(step(50, Some(8)), None);
+        assert_eq!(step(me, Some(8)), Some(Cue::Join));
+        assert_eq!(step(51, Some(9)), None);
+        assert_eq!(step(51, Some(8)), Some(Cue::Join));
+        assert_eq!(step(51, None), Some(Cue::Leave));
+        assert_eq!(step(50, Some(0)), Some(Cue::Leave));
+        assert_eq!(step(me, Some(9)), Some(Cue::Join));
+        assert_eq!(step(me, None), Some(Cue::Leave));
+    }
+
+    #[test]
     fn rows_are_grouped_and_divided() {
         let mut state = started(6, 3);
         let day = 24 * 60;
@@ -480,8 +653,13 @@ mod tests {
     fn unsent_messages_survive_a_broken_connection() {
         let mut state = started(1, 1);
         state.apply(history(vec![message(1, "Anna", 0)], None, false));
-        assert!(state.post("  ", 7, 0).is_none());
-        let post = state.post(" Text 2 ", 7, 60_000).unwrap();
+        assert!(!state.post("  ", false, 7, 0));
+        assert!(state.post(" Text 2 ", false, 7, 60_000));
+        let post = state.complete(7, Vec::new()).unwrap();
+        // Lädt noch etwas hoch, auch ohne Text erlaubt. Wird darum nicht erneut gesendet.
+        assert!(state.post("", true, 8, 60_000));
+        assert_eq!(rows(&state), "T 1* ? ?");
+        assert_eq!(state.take_back(8), Some(String::new()));
         assert_eq!(rows(&state), "T 1* ?");
         state.go_offline();
         assert_eq!(state.apply(welcome(1, 1)), [post, ask(None)]);

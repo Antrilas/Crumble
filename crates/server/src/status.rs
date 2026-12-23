@@ -280,10 +280,9 @@ async fn decide(server: &Arc<Server>, Decision { name, action }: Decision) -> Re
             Action::Activate => (server.access.admit_waiting(&name), "freigeschaltet"),
             Action::Delete => (server.delete_user(&name), "gelöscht"),
         };
-        if result.is_ok() {
-            println!("Statusseite: {name:?} {done}");
-        }
-        result
+        result?;
+        println!("Statusseite: {name:?} {done}");
+        server.tell_people()
     })
     .await?
 }

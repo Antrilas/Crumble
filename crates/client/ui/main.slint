@@ -3,8 +3,9 @@ import { StatsPage, StatGroup, StatRow } from "stats.slint";
 import { ProfilePage, CookieTile, ToppingRow } from "profile.slint";
 import { Theme, TextButton, IconButton, Field, Cookie } from "theme.slint";
 import { Sidebar, SideRow, SideKind } from "sidebar.slint";
+import { Viewer } from "viewer.slint";
 import { SettingsPage } from "settings.slint";
-import { Chat, ChatRow, ChatKind } from "chat.slint";
+import { Chat, ChatRow, ChatKind, Format, Attachment } from "chat.slint";
 
 export { SideRow, SideKind, ChatRow, ChatKind }
 
@@ -102,7 +103,7 @@ component Login inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Crumble";
+    title: "Crumble " + root.version;
     icon: @image-url("icon.svg");
     preferred-width: 1000px;
     preferred-height: 680px;
@@ -116,6 +117,10 @@ export component MainWindow inherits Window {
     in-out property <string> update-text;
     // Bereit zum Neustart, sonst hat das Einspielen nicht geklappt.
     in property <bool> update-ready;
+    // Ergebnis der letzten Suche für die Einstellungen.
+    in property <string> update-note;
+    in-out property <bool> checking;
+    callback check-update();
     callback restart();
 
     in property <bool> registered;
@@ -138,6 +143,7 @@ export component MainWindow inherits Window {
     in property <bool> muted;
     callback select(int);
     callback join(int);
+    callback open-friend(string);
     callback leave();
     callback toggle-mute();
     callback toggle-volume(string);
@@ -145,6 +151,7 @@ export component MainWindow inherits Window {
     callback volume-done();
 
     in property <string> channel;
+    in property <bool> direct;
     in property <[ChatRow]> rows;
     in property <bool> online;
     in property <bool> loaded;
@@ -158,6 +165,38 @@ export component MainWindow inherits Window {
     callback delete <=> chat.delete;
     callback load-older <=> chat.load-older;
     callback retry <=> chat.retry;
+    in property <bool> rich-available <=> chat.rich-available;
+    in property <length> rich-height <=> chat.rich-height;
+    in property <Format> format <=> chat.format;
+    callback editor-moved <=> chat.editor-moved;
+    callback load-rich <=> chat.load-rich;
+    pure callback read-rich <=> chat.read-rich;
+    callback focus-rich <=> chat.focus-rich;
+    callback apply-format <=> chat.apply-format;
+    callback copy-message <=> chat.copy-message;
+    in property <[Attachment]> attachments <=> chat.attachments;
+    in property <bool> has-failed;
+    in property <bool> dropping <=> chat.dropping;
+    callback choose-files <=> chat.choose-files;
+    callback remove-attachment <=> chat.remove-attachment;
+    callback paste-files <=> chat.paste-files;
+    callback wanted <=> chat.wanted;
+    callback open-file <=> chat.open-file;
+    callback save-file <=> chat.save-file;
+    in-out property <bool> viewer-open;
+    in property <image> viewer-image;
+    in property <float> viewer-width;
+    in property <float> viewer-height;
+    in property <string> viewer-name;
+    in property <string> viewer-note;
+    in property <int> viewer-file;
+    callback close-viewer();
+    public function focus-input() { chat.focus-input(); }
+    public function restore-text(text: string) { chat.restore-text(text); }
+    public function place-editor() { chat.place-editor(); }
+    public function submit-text(text: string) { chat.submit-text(text); }
+    public function cancel-edit() { chat.cancel-edit(); }
+    public function edit-last-own() { chat.edit-last-own(); }
     public function begin-edit(id: int, text: string) { chat.begin-edit(id, text); }
     public function show-end() { chat.show-end(); }
     public function keep-in-view(row: int) { chat.keep-in-view(row); }
@@ -244,6 +283,10 @@ export component MainWindow inherits Window {
                 root.select(id);
             }
             join(id) => { root.join(id); }
+            open-friend(name) => {
+                root.close-pages();
+                root.open-friend(name);
+            }
             leave => { root.leave(); }
             toggle-mute => { root.toggle-mute(); }
             open-settings => {
@@ -263,11 +306,13 @@ export component MainWindow inherits Window {
         chat := Chat {
             horizontal-stretch: 1;
             title: root.channel;
+            direct: root.direct;
             rows: root.rows;
             online: root.online;
             loaded: root.loaded;
             status: root.status;
             notice: root.notice;
+            covered: !root.registered || root.settings-open || root.profile-open || root.stats-open || root.premium-open || root.viewer-open;
         }
     }
     if root.registered && root.settings-open: SettingsPage {
@@ -304,6 +349,11 @@ export component MainWindow inherits Window {
         name: root.name;
         server: root.server;
         version: root.version;
+        update-note: root.update-note;
+        update-ready: root.update-ready;
+        checking: root.checking;
+        check-update => { root.check-update(); }
+        restart => { root.restart(); }
         sign-out => { root.sign-out(); }
         open-stats => { root.show-stats(); }
         open-profile => { root.show-profile(); }
@@ -355,6 +405,17 @@ export component MainWindow inherits Window {
         registering <=> root.registering;
         server <=> root.server;
         sign-in(server, name, password, repeated, register) => { root.sign-in(server, name, password, repeated, register); }
+    }
+    if root.registered && root.viewer-open: Viewer {
+        width: 100%;
+        height: 100%;
+        picture: root.viewer-image;
+        picture-width: root.viewer-width;
+        picture-height: root.viewer-height;
+        name: root.viewer-name;
+        note: root.viewer-note;
+        save => { root.save-file(root.viewer-file); }
+        close => { root.close-viewer(); }
     }
     if root.update-text != "": Rectangle {
         x: (root.registered ? 240px : 0px) + (root.width - (root.registered ? 240px : 0px) - self.width) / 2;

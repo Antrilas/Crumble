@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::null;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 use std::{fs, thread};
 
@@ -26,26 +27,41 @@ pub enum Update {
     Ready(String),
     /// Version und Grund, warum sie sich nicht einspielen ließ.
     Failed(String, String),
+    /// Es gibt nichts Neueres.
+    Latest,
+    /// Die Suche hat nicht geklappt.
+    Unknown(String),
 }
 
-/// Sucht jetzt und danach regelmäßig, bis ein Update eingespielt ist. Ohne Netz passiert nichts.
-pub fn watch(on_update: impl Fn(Update) + Send + 'static) {
+/// Sucht jetzt, danach regelmäßig und bei jeder Nachricht an den zurückgegebenen Sender, bis ein
+/// Update eingespielt ist. Nur auf Nachfrage meldet es auch, dass es nichts Neues gibt.
+pub fn watch(on_update: impl Fn(Update) + Send + 'static) -> Sender<()> {
+    let (ask, asked) = mpsc::channel();
     thread::spawn(move || {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
+        let mut is_asked = false;
         loop {
             // Rest des vorigen Updates.
             let _ = fs::remove_file(exe.with_extension("old"));
-            if let Ok(Some((version, hash))) = newer() {
-                match install(&exe, &hash) {
+            match newer() {
+                Ok(Some((version, hash))) => match install(&exe, &hash) {
                     Ok(()) => return on_update(Update::Ready(version)),
                     Err(e) => on_update(Update::Failed(version, e.to_string())),
-                }
+                },
+                Ok(None) if is_asked => on_update(Update::Latest),
+                Err(e) if is_asked => on_update(Update::Unknown(e.to_string())),
+                _ => {}
             }
-            thread::sleep(INTERVAL);
+            is_asked = match asked.recv_timeout(INTERVAL) {
+                Ok(()) => true,
+                Err(RecvTimeoutError::Timeout) => false,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
         }
     });
+    ask
 }
 
 fn address(file: &str) -> String {

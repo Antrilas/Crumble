@@ -1,7 +1,7 @@
 import { ListView, Slider } from "std-widgets.slint";
 import { Theme, Icon, IconButton, Avatar, Cookie } from "theme.slint";
 
-export enum SideKind { heading, text, voice, member, volume, premium }
+export enum SideKind { heading, text, voice, member, volume, premium, friend }
 
 export struct SideRow {
     kind: SideKind,
@@ -12,6 +12,8 @@ export struct SideRow {
     unread: bool,
     cookie: image,
     speaking: bool,
+    // Friend: gerade verbunden.
+    online: bool,
     // Member: Lautstärke ist einstellbar.
     adjustable: bool,
     percent: int,
@@ -99,7 +101,7 @@ component Entry inherits Rectangle {
         }
     }
     touch := TouchArea {
-        enabled: root.item.kind == SideKind.premium || root.item.kind == SideKind.text || root.item.kind == SideKind.voice || root.item.adjustable;
+        enabled: root.item.kind == SideKind.premium || root.item.kind == SideKind.friend || root.item.kind == SideKind.text || root.item.kind == SideKind.voice || root.item.adjustable;
         mouse-cursor: self.enabled ? pointer : default;
     }
     if root.item.adjustable: Rectangle {
@@ -112,14 +114,14 @@ component Entry inherits Rectangle {
         accessible-label: "Change volume of " + root.item.name;
         accessible-action-default => { touch.clicked(); }
     }
-    if root.item.kind == SideKind.text || root.item.kind == SideKind.voice: Rectangle {
+    if root.item.kind == SideKind.text || root.item.kind == SideKind.voice || root.item.kind == SideKind.friend: Rectangle {
         x: 8px;
         width: parent.width - 16px;
         height: parent.height - 2px;
         border-radius: 14px;
         background: root.item.selected ? Theme.side-selected : touch.has-hover ? Theme.hover : transparent;
         accessible-role: button;
-        accessible-label: (root.item.kind == SideKind.text ? "Text channel " : "Voice channel ") + root.item.name + (root.item.unread ? ", unread" : "");
+        accessible-label: (root.item.kind == SideKind.text ? "Text channel " : root.item.kind == SideKind.voice ? "Voice channel " : "Chat with ") + root.item.name + (root.item.online ? ", online" : "") + (root.item.unread ? ", unread" : "");
         accessible-action-default => { touch.clicked(); }
         HorizontalLayout {
             padding-left: 10px;
@@ -132,6 +134,24 @@ component Entry inherits Rectangle {
                 color: Theme.side-dim;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+            }
+            if root.item.kind == SideKind.friend: VerticalLayout {
+                alignment: center;
+                Avatar {
+                    size: 24px;
+                    cookie: root.item.cookie;
+                    opacity: root.item.online ? 1 : 0.45;
+                    if root.item.online: Rectangle {
+                        x: 16px;
+                        y: 15px;
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        border-width: 2px;
+                        border-color: Theme.side;
+                        background: Theme.side-speaking;
+                    }
+                }
             }
             if root.item.kind == SideKind.voice: Icon {
                 width: 16px;
@@ -170,6 +190,7 @@ export component Sidebar inherits Rectangle {
     in property <bool> muted;
     callback select(int);
     callback join(int);
+    callback open-friend(string);
     callback leave();
     callback toggle-mute();
     callback open-settings();
@@ -208,6 +229,8 @@ export component Sidebar inherits Rectangle {
                         root.toggle-volume(row.name);
                     } else if row.kind == SideKind.text {
                         root.select(row.id);
+                    } else if row.kind == SideKind.friend {
+                        root.open-friend(row.name);
                     } else if row.kind == SideKind.premium {
                         root.open-premium();
                     } else {

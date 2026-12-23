@@ -8,7 +8,7 @@ use protocol::net::{
     DEFAULT_PORT, Error, Fingerprint, SERVER_NAME, client_config, is_version_mismatch,
     is_wrong_server, peer_fingerprint, read_message, write_message,
 };
-use protocol::{ClientMessage, Login, ServerMessage, closed, identity};
+use protocol::{ClientMessage, Login, ServerMessage, closed};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 
 use crate::files;
@@ -218,7 +218,7 @@ async fn prepare(server: &Server, data: &Path) -> Result<(Endpoint, std::net::So
         false => Ipv6Addr::UNSPECIFIED.into(),
     };
     let mut endpoint = Endpoint::client((local, 0).into())?;
-    let device = identity::load_or_create_as(data, files::CERTIFICATE, files::KEY)?;
+    let device = files::device(data)?;
     endpoint.set_default_client_config(client_config(server.fingerprint, device)?);
     Ok((endpoint, address))
 }

@@ -12,3 +12,4 @@ rcgen.workspace = true
 aws-lc-rs.workspace = true
 rustls.workspace = true
 serde.workspace = true
+tokio = { workspace = true, features = ["time"] }

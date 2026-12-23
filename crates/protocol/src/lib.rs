@@ -1,7 +1,7 @@
 //! Nachrichten und Paketformat, von Client und Server genutzt.
 //!
 //! Pro Client gibt es eine QUIC-Verbindung. Der erste bidirektionale Stream trägt die
-//! Steuernachrichten, Sprache läuft über Datagramme.
+//! Steuernachrichten, jeder weitere eine Datei. Sprache läuft über Datagramme.
 
 pub mod identity;
 pub mod look;
@@ -12,12 +12,13 @@ use look::Look;
 use serde::{Deserialize, Serialize};
 
 /// Wird beim TLS-Handshake verglichen. Bei jeder inkompatiblen Änderung erhöhen.
-pub const ALPN: &[u8] = b"claudecord/8";
+pub const ALPN: &[u8] = b"claudecord/9";
 
 pub type PeerId = u16;
 pub type ChannelId = u16;
 /// Fortlaufend über alle Channels, eine höhere Nummer ist also immer neuer.
 pub type MessageId = i64;
+pub type FileId = i64;
 
 /// Höchstlänge eines Namens in Zeichen.
 pub const MAX_NAME: usize = 32;
@@ -26,6 +27,11 @@ pub const MIN_PASSWORD: usize = 8;
 pub const MAX_PASSWORD: usize = 256;
 /// Höchstlänge einer Nachricht in Bytes.
 pub const MAX_TEXT: usize = 8000;
+/// Höchstgröße einer Datei in Bytes und so viele hängen höchstens an einer Nachricht.
+pub const MAX_FILE: u64 = 50 * 1024 * 1024;
+pub const MAX_FILES: usize = 10;
+/// Höchstlänge eines Dateinamens in Zeichen.
+const MAX_FILE_NAME: usize = 100;
 
 /// Codes, mit denen der Server eine Verbindung beendet. Der Grund steht als Text dabei. 0 heißt,
 /// dass ein neuer Versuch sinnvoll ist.
@@ -43,10 +49,49 @@ pub fn clean_text(text: &str) -> Option<&str> {
     (!text.is_empty() && text.len() <= MAX_TEXT).then_some(text)
 }
 
+/// Wie [`clean_text`], nur darf der Text neben Dateien auch fehlen.
+pub fn clean_post(text: &str, has_files: bool) -> Option<&str> {
+    match text.trim() {
+        "" if has_files => Some(""),
+        _ => clean_text(text),
+    }
+}
+
+/// Macht aus einem fremden Dateinamen einen, der unter Windows gültig und nicht irreführend ist.
+pub fn clean_file_name(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let is_bad = |c: char| {
+        // Mit den letzten beiden Bereichen ließe sich eine Endung rückwärts schreiben.
+        c.is_control()
+            || "<>:\"|?*".contains(c)
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    let name: String = name.chars().filter(|c| !is_bad(*c)).collect();
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if name[dot..].chars().count() <= 12 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let room = MAX_FILE_NAME - extension.chars().count();
+    let mut stem: String = stem.chars().take(room).collect();
+    // Namen von Geräten, die Windows nicht als Datei anlegt.
+    let base = stem.split('.').next().unwrap_or_default().to_uppercase();
+    let numbered = |s: &str| s.len() == 4 && (s.starts_with("COM") || s.starts_with("LPT"));
+    if ["CON", "PRN", "AUX", "NUL"].contains(&base.trim()) || numbered(&base) {
+        stem.insert(0, '_');
+    }
+    if stem.is_empty() {
+        stem.push_str("file");
+    }
+    stem + extension
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ChannelKind {
     Text,
     Voice,
+    /// Textchat zwischen zwei Personen. Für jede trägt er den Namen der anderen.
+    Direct,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +114,37 @@ pub struct Message {
     pub sent: i64,
     pub edited: bool,
     pub text: String,
+    pub files: Vec<File>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct File {
+    pub id: FileId,
+    pub name: String,
+    pub size: u64,
+    /// Nur, wenn die App es anzeigen kann.
+    pub picture: Option<Picture>,
+}
+
+/// Maße in Pixeln.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub animated: bool,
+}
+
+/// Erste Nachricht jedes weiteren Streams.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FileRequest {
+    /// Danach folgt der Inhalt. Die Antwort ist `Result<File, String>`.
+    Upload { name: String, size: u64 },
+    /// Die Antwort ist `Result<u64, String>` mit der Größe, danach folgt der Inhalt.
+    Download {
+        id: FileId,
+        /// Kleine Fassung eines Bildes, falls es eine gibt.
+        preview: bool,
+    },
 }
 
 /// Eine bestehende Verbindung.
@@ -150,6 +226,8 @@ pub enum ClientMessage {
         /// werden, ohne doppelt zu erscheinen.
         key: i64,
         text: String,
+        /// Vorher hochgeladen.
+        files: Vec<FileId>,
     },
     /// Nur eigene Nachrichten.
     Edit {
@@ -169,6 +247,10 @@ pub enum ClientMessage {
     Report(Report),
     /// Den eigenen Keks ändern.
     Look(Look),
+    /// Den Direktchat mit jemandem öffnen, die Antwort ist `Channel`.
+    Direct {
+        name: String,
+    },
     /// Meldet zugleich alle anderen Geräte der Person ab.
     ChangePassword(PasswordChange),
 }
@@ -183,6 +265,8 @@ pub enum ServerMessage {
         peers: Vec<Peer>,
         /// Kekse aller, die sich einen ausgesucht haben, auch wenn sie nicht da sind.
         looks: Vec<(String, Look)>,
+        /// Alle, die den Server nutzen dürfen, auch der Empfänger selbst.
+        people: Vec<String>,
     },
     /// Jemand ist neu da oder hat den Voice-Channel gewechselt.
     Peer(Peer),
@@ -211,6 +295,10 @@ pub enum ServerMessage {
         name: String,
         look: Look,
     },
+    /// Jemand wurde freigeschaltet oder gelöscht.
+    People(Vec<String>),
+    /// Ein Direktchat, den es für den Empfänger noch nicht gab oder den er öffnen wollte.
+    Channel(Channel),
     /// Antwort auf `ChangePassword`, mit dem Grund, falls es nicht ging.
     PasswordChanged(Option<String>),
 }
@@ -218,6 +306,23 @@ pub enum ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_names_are_harmless() {
+        for (name, clean) in [
+            ("Foto 1.jpg", "Foto 1.jpg"),
+            ("..\\..\\a/b.txt", "b.txt"),
+            ("a\u{202E}gpj.exe", "agpj.exe"),
+            ("x:y?.txt. ", "xy.txt"),
+            ("nul.txt", "_nul.txt"),
+            ("..", "file"),
+            ("", "file"),
+        ] {
+            assert_eq!(clean_file_name(name), clean);
+        }
+        let long = clean_file_name(&("ä".repeat(300) + ".tar"));
+        assert!(long.chars().count() == MAX_FILE_NAME && long.ends_with(".tar"));
+    }
 
     #[test]
     fn text_limits() {
