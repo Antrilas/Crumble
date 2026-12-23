@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 
 /// Name und Kürzel. Die Reihenfolge ist die in `ui/smilies.py`.
-pub const SMILIES: [(&str, &str); 20] = [
+pub const SMILIES: [(&str, &str); 40] = [
     ("happy", ":)"),
     ("laugh", ":D"),
     ("tears", ""),
@@ -25,11 +25,31 @@ pub const SMILIES: [(&str, &str); 20] = [
     ("shy", ""),
     ("bitten", ""),
     ("milk", ""),
+    ("stars", ""),
+    ("dizzy", ""),
+    ("eyeroll", ""),
+    ("googly", ""),
+    ("puppy", ""),
+    ("suspicious", ""),
+    ("dead", "X("),
+    ("clown", ":o)"),
+    ("pig", ""),
+    ("liar", ""),
+    ("snotty", ""),
+    ("disguise", ""),
+    ("look", ""),
+    ("stare", ""),
+    ("crosseyed", ""),
+    ("glare", ""),
+    ("tired", ""),
+    ("teary", ""),
+    ("bloodshot", ""),
+    ("cateyes", ""),
 ];
 
 /// Ein Bereich, den keine andere Schrift belegt.
 const FIRST: char = '\u{F0000}';
-const RANGE: RangeInclusive<char> = FIRST..='\u{F0013}';
+const RANGE: RangeInclusive<char> = FIRST..='\u{F0027}';
 
 /// Mehr Smilies auf einmal erscheinen nicht groß.
 const MAX_BIG: usize = 10;
@@ -136,7 +156,7 @@ mod tests {
             assert!(split(text).iter().all(Result::is_err), "{text}");
         }
         assert_eq!(positions("👋 :) x:milk:"), [(3, 2, 0), (7, 6, 19)]);
-        assert_eq!(character(19), *RANGE.end());
+        assert_eq!(character(SMILIES.len() - 1), *RANGE.end());
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # What's new in Crumble
 
+## 0.8.1
+- Twelve new smilies with all kinds of eyes and noses, from the eye roll to the clown
+- Eight more that are nothing but eyes, for when you just want to stare
+
 ## 0.8.0
 - Eight scribbled toppings for your cookie, from the hat to the moustache
 - See who in your call is muted or has turned the sound off

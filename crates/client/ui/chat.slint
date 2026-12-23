@@ -277,8 +277,11 @@ component SmileyPicker inherits Rectangle {
     callback pick-emoji(string);
     private property <string> hint: "Pick a smiley";
     private property <[string]> emojis: ["👍", "👎", "❤️", "🔥", "🎉", "👀", "🙏", "💪", "👋", "👏", "💯", "🤔", "🍪", "🥛", "☕", "🍺"];
+    in property <length> space;
+    // In einem niedrigen Fenster rücken die Zeilen zusammen.
+    private property <length> line: min(44px, (root.space - 59px) / 7);
     width: 8 * 44px + 24px;
-    height: 5 * 44px + 9px + 24px + 26px;
+    height: 7 * root.line + 59px;
     border-radius: 14px;
     background: Theme.raised;
     border-width: 1px;
@@ -287,17 +290,19 @@ component SmileyPicker inherits Rectangle {
     TouchArea { }
     for smiley[i] in root.smilies: PickerButton {
         x: 12px + mod(i, 8) * 44px;
-        y: 12px + floor(i / 8) * 44px;
+        y: 12px + floor(i / 8) * root.line;
+        height: root.line;
         character: smiley.character;
         family: "Crumble Smilies";
         label: smiley.code;
         changed has-hover => { if self.has-hover { root.hint = smiley.hint; } }
         clicked => { root.pick(i, smiley.code); }
     }
-    Rectangle { x: 12px; y: 12px + 3 * 44px + 4px; width: parent.width - 24px; height: 1px; background: Theme.selected; }
+    Rectangle { x: 12px; y: 12px + 5 * root.line + 4px; width: parent.width - 24px; height: 1px; background: Theme.selected; }
     for emoji[i] in root.emojis: PickerButton {
         x: 12px + mod(i, 8) * 44px;
-        y: 21px + (3 + floor(i / 8)) * 44px;
+        y: 21px + (5 + floor(i / 8)) * root.line;
+        height: root.line;
         character: emoji;
         family: "Segoe UI Emoji";
         label: emoji;
@@ -540,6 +545,7 @@ export component Chat inherits Rectangle {
             }
             if root.picking: SmileyPicker {
                 x: parent.width - self.width - 16px;
+                space: parent.height;
                 y: parent.height - self.height;
                 smilies: root.smilies;
                 pick(i, code) => {

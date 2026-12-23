@@ -138,6 +138,52 @@ ARCS = stroke("M18 32q5 -7 10 0M36 32q5 -7 10 0")
 SHUT = stroke("M18 30q5 5 10 0M36 30q5 5 10 0")
 GRIN = [fill("M19 38h26q-1 14 -13 14t-13 -14z".replace("t-13 -14", "q-12 0 -13 -14")), fill("M25 48q7 -5 14 0q-3 4 -7 4q-4 0 -7 -4z", RED)]
 SNOT = "a9b765", "6d7c37"
+NOSE = "eab974"
+
+
+def star(x, y, r, color="f3d04e"):
+    turn = [math.pi * k / 5 - math.pi / 2 for k in range(10)]
+    size = [r, r * 0.48] * 5
+    return color, [[(x + s * math.cos(t), y + s * math.sin(t)) for s, t in zip(size, turn)]]
+
+
+def spiral(x, y, r):
+    turn = [(k / 30, 5 * math.pi * k / 30) for k in range(31)]
+    line = [f"{x + r * s * math.cos(t):.2f} {y + r * s * math.sin(t):.2f}" for s, t in turn]
+    return stroke("M" + "L".join(line), width=2.2)
+
+
+def eye(x, y, r, look_x=0, look_y=0, pupil=3):
+    """Ein weißes Auge mit Rand, die Pupille um `look` verschoben."""
+    return [dot(x, y, r + 1.8), dot(x, y, r, WHITE), dot(x + look_x, y + look_y, pupil)]
+
+
+LEFT, RIGHT = 17, 47
+
+
+def balls(color=WHITE):
+    """Nur zwei große Augäpfel, ohne Keks."""
+    return [dot(x, 32, 15.5, ry=21.5) for x in (LEFT, RIGHT)] + [dot(x, 32, 13.5, color, 19.5) for x in (LEFT, RIGHT)]
+
+
+def pupils(left, right=None, r=6.5):
+    """Pupillen mit Glanzpunkt, `left` und `right` sind die Verschiebung aus der Mitte."""
+    out = []
+    for x, (dx, dy) in ((LEFT, left), (RIGHT, right or left)):
+        out += [dot(x + dx, 32 + dy, r), dot(x + dx - r * 0.35, 32 + dy - r * 0.4, r * 0.3, WHITE)]
+    return out
+
+
+def lid(x, outer, inner, below=False):
+    """Ein Lid in Keksfarbe bis zu einer Linie, `outer` und `inner` sind deren Höhen am Auge."""
+    a, b = (outer, inner) if x == LEFT else (inner, outer)
+    cut = lambda px: a + (b - a) * (px - x + 15.5) / 31
+    shape = []
+    for px, py in ring(x, 32, 15.5, 21.5, 80):
+        shape.append((px, max(py, cut(px)) if below else min(py, cut(px))))
+    line = f"M{x - 14} {cut(x - 14):.2f}L{x + 14} {cut(x + 14):.2f}"
+    return [(DOUGH, [shape]), stroke(line, EDGE, 3)]
+
 
 FACES = {
     "happy": cookie() + EYES + [SMILE],
@@ -190,6 +236,54 @@ FACES = {
         fill("M40 38h20l-2.6 23h-14.8z", "dce8f5"),
         fill("M40.8 44h18.4l-1.9 17h-14.6z", WHITE),
     ],
+    "stars": cookie() + [star(21, 30, 11.5, "9a5f14"), star(43, 30, 11.5, "9a5f14"), star(21, 30, 8.6), star(43, 30, 8.6)] + [fill("M21 42h22q-1 12 -11 12q-10 0 -11 -12z"), fill("M26 50q6 -4 12 0q-3 4 -6 4q-3 0 -6 -4z", RED)],
+    "dizzy": cookie() + [spiral(21, 30, 8), spiral(43, 30, 8), stroke("M21 48q3 -5 6 0q3 5 6 0q3 -5 6 0q2 3 4 1")],
+    "eyeroll": cookie() + eye(21.5, 29, 7, 1.5, -3.8) + eye(42.5, 29, 7, 1.5, -3.8) + [stroke("M24 48q8 -4 16 -1")],
+    "googly": cookie() + eye(20, 29, 9.5, -3.5, 4, 3.8) + eye(44, 31, 6, 2.2, -2, 2.6) + [stroke("M22 46q9 9 20 1")],
+    "puppy": cookie()
+    + [dot(x, 32, 7.4, ry=8.4) for x in (21, 43)]
+    + [dot(x, 28.5, 2.9, WHITE) for x in (18.6, 40.6)]
+    + [dot(x, 36, 1.6, WHITE) for x in (24, 46)]
+    + [stroke("M12 22q4 -1 7 -4.5M39 20q3 2.5 7 2", width=2.8), stroke("M27 50q5 -5 10 0")],
+    "suspicious": cookie()
+    + eye(21.5, 32, 6.6, 3, 1.5, 2.8)
+    + eye(42.5, 32, 6.6, 3, 1.5, 2.8)
+    + [fill("M12 22h40v9.5h-40z", DOUGH), stroke("M14 31.5h15M35 31.5h15"), stroke("M25 48h13")],
+    "dead": cookie() + [stroke("M17 26l9 9M26 26l-9 9M38 26l9 9M47 26l-9 9"), stroke("M22 45h20"), fill("M32 45h8v5q0 5 -4 5q-4 0 -4 -5z", RED)],
+    "clown": cookie() + [dot(21, 28, 3.4, ry=4.4), dot(43, 28, 3.4, ry=4.4), dot(32, 37, 7.6, "a93a35"), dot(32, 37, 6.2, RED), dot(29.8, 34.6, 1.8, "ffc9c4"), stroke("M18 44q14 14 28 0")],
+    "pig": cookie() + [dot(20, 28, 3.4, ry=4.4), dot(44, 28, 3.4, ry=4.4), dot(32, 39, 11.4, "b9606e", 8.6), dot(32, 39, 9.8, "f2a3ad", 7), dot(28.4, 39, 1.9, "7d3340", 3), dot(35.6, 39, 1.9, "7d3340", 3), stroke("M26 52q6 4 12 0")],
+    "liar": cookie()
+    + [dot(20, 27, 3.4, ry=4.4), dot(38, 27, 3.4, ry=4.4), stroke("M29 38.5L59 37", EDGE, 10), stroke("M29 38.5L59 37", NOSE, 6.4), stroke("M19 49q8 6 17 1")],
+    "snotty": cookie()
+    + [dot(20, 29, 3.4, ry=4.4), dot(44, 29, 3.4, ry=4.4)]
+    + [stroke("M22 53q10 -6 20 0"), stroke("M28.5 42v5M35.5 42v11", "5f8f2e", 6), stroke("M28.5 42v5M35.5 42v11", "a6d65a", 3.6)]
+    + [fill("M32 29q3 0 4 6q5 1 5 5q0 4 -5 3q-4 2 -8 0q-5 1 -5 -3q0 -4 5 -5q1 -6 4 -6z", EDGE), fill("M32 31q2 0 2.6 5.5q4.6 .5 4.6 3.5q0 2.4 -3.6 1.4q-3.6 1.8 -7.2 0q-3.6 1 -3.6 -1.4q0 -3 4.6 -3.5q.6 -5.5 2.6 -5.5z", NOSE)],
+    "disguise": cookie()
+    + eye(20.5, 32, 6.8, 1, 1)
+    + eye(43.5, 32, 6.8, -1, 1)
+    + [
+        stroke("M12 21q7 -5 14 -1M36 21q6 -2.5 11 1", width=4),
+        stroke("M28 31q4 -3 8 0"),
+        fill("M32 45q-5 -2 -10 2q-4 3 -8 1q3 7 10 7q6 0 8 -4q2 4 8 4q7 0 10 -7q-4 2 -8 -1q-5 -4 -10 -2z"),
+        fill("M32 29q4 0 5 8q5 2 4 6q-2 5 -9 5q-7 0 -9 -5q-1 -4 4 -6q1 -8 5 -8z", EDGE),
+        fill("M32 31q2.6 0 3.4 7.4q4.4 1.4 3.6 4.4q-1.6 3.4 -7 3.4q-5.4 0 -7 -3.4q-.8 -3 3.6 -4.4q.8 -7.4 3.4 -7.4z", NOSE),
+    ],
+    # Ab hier nur Augen.
+    "look": balls() + pupils((-6, 3)),
+    "stare": balls() + pupils((0, 0), r=3),
+    "crosseyed": balls() + pupils((7, 4), (-7, 4)),
+    "glare": balls("ffe9e0") + pupils((3, 5), (-3, 5), 5.5) + lid(LEFT, 15, 33) + lid(RIGHT, 15, 33),
+    "tired": balls() + pupils((0, 9), r=6) + lid(LEFT, 34, 32) + lid(RIGHT, 34, 32) + [stroke("M8 58q9 6 18 0M38 58q9 6 18 0", "8f86a8", 2.6)],
+    "teary": balls()
+    + [dot(x, 33, 11, "4a86c9", 14) for x in (LEFT, RIGHT)]
+    + [dot(x, 33, 8, ry=11) for x in (LEFT, RIGHT)]
+    + [dot(x - 3, 27, 3.8, WHITE) for x in (LEFT, RIGHT)]
+    + [dot(x + 3.5, 39, 2, WHITE) for x in (LEFT, RIGHT)]
+    + [fill("M4.5 42q12.5 7 25 0q-3 9.5 -12.5 9.5q-9.5 0 -12.5 -9.5zM34.5 42q12.5 7 25 0q-3 9.5 -12.5 9.5q-9.5 0 -12.5 -9.5z", BLUE), drop(8, 56), drop(56, 56)],
+    "bloodshot": balls("fff1ee")
+    + [stroke("M5 26l5 2l2 -3M6 40l5 -2l1 4M29 24l-5 3l-1 -4M29 40l-5 -3M35 26l5 2l2 -4M36 41l5 -3M59 24l-5 3l-1 -3M58 40l-5 -2l-1 4M17 15l1 5l-3 3M47 15l-1 5l3 3M16 50l2 -5M47 50l-1 -5", RED, 1.7)]
+    + pupils((0, 0), r=5),
+    "cateyes": balls("c9e265") + [dot(x, 32, 3.6, ry=16) for x in (LEFT, RIGHT)] + [dot(x - 5, 23, 2.6, WHITE) for x in (LEFT, RIGHT)],
 }
 
 
